@@ -12,6 +12,7 @@ import android.os.Vibrator
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
@@ -197,12 +198,12 @@ class RiburomImeService : InputMethodService() {
     private fun buildLetters(root: LinearLayout) {
         if (prefs.getBoolean("number_row", false)) {
             addKeyRow(root, "1234567890".map { char ->
-                makeKey(char.toString(), KeyTone.FUNCTION, 1f) { commit(char.toString()) }
+                makeKey(char.toString(), KeyTone.LETTER, 1f) { commit(char.toString()) }
             })
         }
 
         val firstRow = if (language == "ru")
-            listOf("ё", "й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х", "ъ")
+            listOf("й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х", "ъ")
         else
             listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
 
@@ -269,9 +270,7 @@ class RiburomImeService : InputMethodService() {
             panel = Panel.EMOJI
             rebuildKeyboard()
         }, keyParams(0.82f))
-        line.addView(makeKey(if (language == "ru") "Русский" else "English", KeyTone.LETTER, 4.25f, 11f) {
-            insertSpace()
-        }, keyParams(4.25f))
+        line.addView(makeSpacebar(4.25f), keyParams(4.25f))
         line.addView(makeKey(".", KeyTone.LETTER, 0.72f, 18f, onLongClick = { commit("!") }) {
             commit(".")
             capsState = 1
@@ -304,7 +303,7 @@ class RiburomImeService : InputMethodService() {
         }, keyParams(1.3f))
         fourth.addView(makeKey("=", KeyTone.LETTER, 0.8f) { commit("=") }, keyParams(0.8f))
         fourth.addView(makeKey("_", KeyTone.LETTER, 0.8f) { commit("_") }, keyParams(0.8f))
-        fourth.addView(makeKey("Русский", KeyTone.LETTER, 4.1f, 11f) { insertSpace() }, keyParams(4.1f))
+        fourth.addView(makeSpacebar(4.1f), keyParams(4.1f))
         fourth.addView(makeKey(".", KeyTone.LETTER, 0.8f) { commit(".") }, keyParams(0.8f))
         fourth.addView(makeKey(actionLabel(), KeyTone.ACTION, 1.5f, actionTextSize()) { performEnter() }, keyParams(1.5f))
         root.addView(fourth, rowParams())
@@ -338,7 +337,7 @@ class RiburomImeService : InputMethodService() {
             rebuildKeyboard()
         }, keyParams(1.3f))
         bottom.addView(makeKey("⌫", KeyTone.FUNCTION, 1.2f, onLongClick = { deleteWord() }) { deleteOne() }, keyParams(1.2f))
-        bottom.addView(makeKey("Пробел", KeyTone.LETTER, 3.8f, 12f) { insertSpace() }, keyParams(3.8f))
+        bottom.addView(makeSpacebar(3.8f), keyParams(3.8f))
         bottom.addView(makeKey(actionLabel(), KeyTone.ACTION, 1.5f, actionTextSize()) { performEnter() }, keyParams(1.5f))
         root.addView(bottom, rowParams())
     }
@@ -413,7 +412,10 @@ class RiburomImeService : InputMethodService() {
     }
 
     private fun makeLetterKey(letter: String): TextView {
-        val view = makeKey(displayLetter(letter), KeyTone.LETTER, 1f, 22f) {
+        val longPress: (() -> Unit)? = if (letter == "е") {
+            { commit(if (capsState > 0) "Ё" else "ё") }
+        } else null
+        val view = makeKey(displayLetter(letter), KeyTone.LETTER, 1f, 22f, onLongClick = longPress) {
             val value = if (capsState > 0) letter.uppercase() else letter
             currentInputConnection?.commitText(value, 1)
             if (capsState == 1) {
@@ -422,6 +424,53 @@ class RiburomImeService : InputMethodService() {
             }
         }
         letterLabels.add(view to letter)
+        return view
+    }
+
+    /**
+     * Spacebar supports the usual tap-to-insert-space and a horizontal cursor swipe.
+     * The gesture is handled here so normal typing still produces a normal click.
+     */
+    private fun makeSpacebar(weight: Float): TextView {
+        val label = if (language == "ru") "Русский" else "English"
+        val view = makeKey(label, KeyTone.LETTER, weight, 11f) { insertSpace() }
+        var downX = 0f
+        var lastX = 0f
+        var cursorGesture = false
+
+        view.setOnTouchListener { touched, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    lastX = event.x
+                    cursorGesture = false
+                    touched.isPressed = true
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!cursorGesture && abs(event.x - downX) > dp(12)) cursorGesture = true
+                    if (cursorGesture) {
+                        val step = dp(18).coerceAtLeast(1)
+                        while (abs(event.x - lastX) >= step) {
+                            val direction = if (event.x > lastX) 1 else -1
+                            moveCursor(direction)
+                            lastX += direction * step
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    touched.isPressed = false
+                    if (!cursorGesture) touched.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    touched.isPressed = false
+                    true
+                }
+                else -> true
+            }
+        }
         return view
     }
 
