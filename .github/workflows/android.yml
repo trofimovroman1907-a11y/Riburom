@@ -2,7 +2,7 @@ name: Riburom Android APK
 
 on:
   push:
-    branches: [main, redesign/gboard-liquidglass]
+    branches: [main, v2/gboard-typing]
   workflow_dispatch:
 
 permissions:
@@ -29,14 +29,14 @@ jobs:
           gradle-version: '8.10.2'
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-      - name: Build release APK
+      - name: Build APK
         run: gradle --no-daemon --stacktrace assembleDebug
       - name: Prepare installable APK
         run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/Riburom.apk
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Riburom-1.2.0-apk
+          name: Riburom-2.0.0-apk
           path: app/build/outputs/apk/debug/Riburom.apk
           if-no-files-found: error
           retention-days: 30
@@ -45,11 +45,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view riburom-v1.2.0 >/dev/null 2>&1; then
-            gh release upload riburom-v1.2.0 app/build/outputs/apk/debug/Riburom.apk --clobber
+          if gh release view riburom-v2.0.0 >/dev/null 2>&1; then
+            gh release upload riburom-v2.0.0 app/build/outputs/apk/debug/Riburom.apk --clobber
           else
-            gh release create riburom-v1.2.0 app/build/outputs/apk/debug/Riburom.apk \
-              --title "Riburom 1.2.0" \
-              --notes "Riburom keyboard update: consistent Gboard-style Russian and English key geometry, quiet glass-like surfaces, optional number row, cursor control by swiping the spacebar, and improved text-field handling." \
+            gh release create riburom-v2.0.0 app/build/outputs/apk/debug/Riburom.apk \
+              --title "Riburom 2.0.0" \
+              --notes "Riburom 2.0.0: faster touch handling, accelerating press-and-hold backspace, system spell-check suggestions, improved cursor swiping, refreshed Material-style vector controls, a categorized emoji panel, and pinned clipboard entries." \
               --latest
           fi
