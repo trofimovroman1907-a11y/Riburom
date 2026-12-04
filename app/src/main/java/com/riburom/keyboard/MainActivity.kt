@@ -22,12 +22,12 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("riburom", Context.MODE_PRIVATE) }
     private val palettes = listOf(
-        "#6750A4" to "Фиолетовый", "#426A5A" to "Зелёный", "#006874" to "Бирюзовый",
-        "#8B4F68" to "Розовый", "#795548" to "Кофейный", "#456179" to "Синий"
+        "#607D8B" to "Серо-синий", "#718579" to "Шалфейный", "#8A7B70" to "Тёплый серый",
+        "#77839A" to "Стальной", "#8D887B" to "Песочный", "#737B83" to "Графитовый"
     )
-    private val ink = Color.rgb(31, 31, 36)
-    private val pageColor = Color.rgb(247, 245, 250)
-    private var accent = "#6750A4"
+    private val ink = Color.rgb(31, 39, 49)
+    private val pageColor = Color.rgb(244, 246, 249)
+    private var accent = "#607D8B"
     private lateinit var page: LinearLayout
     private lateinit var heightLabel: TextView
     private lateinit var endpoint: EditText
@@ -35,7 +35,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        accent = prefs.getString("accent", "#6750A4") ?: "#6750A4"
+        val storedAccent = prefs.getString("accent", "#607D8B") ?: "#607D8B"
+        accent = if (storedAccent == "#6750A4") "#607D8B" else storedAccent
+        prefs.edit().putString("accent", accent).apply()
         window.statusBarColor = pageColor
         window.navigationBarColor = pageColor
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -91,14 +93,20 @@ class MainActivity : Activity() {
             isChecked = prefs.getBoolean("haptics", true)
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("haptics", checked).apply() }
         })
-        heightLabel = label("Высота клавиш: " + prefs.getInt("key_height", 48), 14f, false, ink)
+        appearance.addView(Switch(this).apply {
+            text = "Цифровой ряд сверху"
+            setTextColor(ink)
+            isChecked = prefs.getBoolean("number_row", false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("number_row", checked).apply() }
+        })
+        heightLabel = label("Высота клавиш: " + prefs.getInt("key_height", 46), 14f, false, ink)
         appearance.addView(heightLabel)
         appearance.addView(SeekBar(this).apply {
-            max = 24
-            progress = (prefs.getInt("key_height", 48) - 40).coerceIn(0, 24)
+            max = 16
+            progress = (prefs.getInt("key_height", 46) - 42).coerceIn(0, 16)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = progress + 40
+                    val value = progress + 42
                     heightLabel.text = "Высота клавиш: " + value
                     if (fromUser) prefs.edit().putInt("key_height", value).apply()
                 }
@@ -145,7 +153,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "История очищена", Toast.LENGTH_SHORT).show()
         })
         page.addView(privacy)
-        page.addView(label("Riburom 1.1.0 • Android 6.0+", 12f, false, Color.GRAY).apply {
+        page.addView(label("Riburom 1.2.0 • Android 6.0+", 12f, false, Color.GRAY).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, 0)
         })
