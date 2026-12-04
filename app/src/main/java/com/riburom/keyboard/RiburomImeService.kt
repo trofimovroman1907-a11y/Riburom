@@ -9,9 +9,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,9 +25,11 @@ import java.net.URL
 
 class RiburomImeService : InputMethodService() {
     private enum class Panel { LETTERS, SYMBOLS, EMOJI, CLIPBOARD }
+
     private var panel = Panel.LETTERS
     private var language = "ru"
-    private var shifted = false
+    private var shifted = true
+    private var lastSpaceAt = 0L
     private var clipboard: android.content.ClipboardManager? = null
     private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -33,8 +37,18 @@ class RiburomImeService : InputMethodService() {
 
     override fun onCreateInputView(): View = keyboard()
 
-    override fun onStartInputView(info: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        val type = info?.inputType ?: InputType.TYPE_CLASS_TEXT
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        val password = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        val before = if (password) "" else currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        shifted = before.isBlank() || before.lastOrNull() in charArrayOf('.', '!', '?', '\n')
+        lastSpaceAt = 0L
+
         if (clipListener == null) {
             clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
@@ -51,6 +65,7 @@ class RiburomImeService : InputMethodService() {
             }
             clipboard?.addPrimaryClipChangedListener(clipListener!!)
         }
+        refresh()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -67,20 +82,28 @@ class RiburomImeService : InputMethodService() {
     private fun keyboard(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(5), dp(5), dp(5), dp(7))
-            setBackgroundColor(if (dark()) Color.rgb(27, 27, 31) else Color.rgb(242, 240, 247))
+            setPadding(dp(6), dp(6), dp(6), dp(8))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                if (dark()) intArrayOf(Color.rgb(29, 31, 40), Color.rgb(45, 43, 58))
+                else intArrayOf(Color.rgb(222, 229, 241), Color.rgb(239, 230, 242))
+            )
         }
+
         val bar = row()
-        bar.addView(tool("Riburom", 1.1f) { openSettings() })
-        bar.addView(tool(language.uppercase(), .65f) {
+        bar.addView(tool("Riburom", 1.15f) { openSettings() })
+        bar.addView(tool(language.uppercase(), .52f) {
             language = if (language == "ru") "en" else "ru"
             panel = Panel.LETTERS
             refresh()
         })
-        bar.addView(tool("▤", .55f) { panel = Panel.CLIPBOARD; refresh() })
-        bar.addView(tool("⇄", .55f) { translate() })
-        bar.addView(tool("⚙", .55f) { openSettings() })
+        bar.addView(tool("▤", .52f) { panel = Panel.CLIPBOARD; refresh() })
+        bar.addView(tool("◀", .42f) { moveCursor(-1) })
+        bar.addView(tool("▶", .42f) { moveCursor(1) })
+        bar.addView(tool("⇄", .52f) { translate() })
+        bar.addView(tool("⚙", .48f) { openSettings() })
         root.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
+
         when (panel) {
             Panel.LETTERS -> letters(root)
             Panel.SYMBOLS -> symbols(root)
@@ -91,12 +114,22 @@ class RiburomImeService : InputMethodService() {
     }
 
     private fun letters(root: LinearLayout) {
+        val numbers = row()
+        "1234567890".forEach { digit ->
+            numbers.addView(key(digit.toString(), 1f, height = 34, size = 14f) { commit(digit.toString()) })
+        }
+        root.addView(numbers, LinearLayout.LayoutParams(-1, dp(38)))
+
         val rows = if (language == "ru")
             listOf("ё й ц у к е н г ш щ з х ъ", "ф ы в а п р о л д ж э", "я ч с м и т ь б ю")
         else listOf("q w e r t y u i o p", "a s d f g h j k l", "z x c v b n m")
+
         rows.forEachIndexed { index, value ->
             val line = row()
-            if (index == 2) line.addView(key("⇧", 1.2f, true) { shifted = !shifted; refresh() })
+            if (index == 2) line.addView(key(if (shifted) "⇧" else "⬆", 1.15f, true) {
+                shifted = !shifted
+                refresh()
+            })
             value.split(" ").forEach { char ->
                 val shown = if (shifted) char.uppercase() else char
                 line.addView(key(shown, 1f) {
@@ -104,22 +137,34 @@ class RiburomImeService : InputMethodService() {
                     if (shifted) { shifted = false; refresh() }
                 })
             }
-            if (index == 2) line.addView(key("⌫", 1.2f, true) { deleteOne() })
+            if (index == 2) line.addView(key("⌫", 1.15f, true, longAction = { deleteWord() }) {
+                deleteOne()
+            })
             root.addView(line, LinearLayout.LayoutParams(-1, dp(keyHeight())))
         }
+
         val bottom = row()
-        bottom.addView(key("?123", 1f, true) { panel = Panel.SYMBOLS; refresh() })
-        bottom.addView(key("🌐", .7f, true) { language = if (language == "ru") "en" else "ru"; refresh() })
-        bottom.addView(key("☺", .7f, true) { panel = Panel.EMOJI; refresh() })
-        bottom.addView(key(",", .55f) { commit(",") })
-        bottom.addView(key("Пробел", 2.8f) { commit(" ") })
-        bottom.addView(key(".", .55f) { commit(".") })
-        bottom.addView(key("↵", .9f, true) { enter() })
+        bottom.addView(key("?123", .95f, true) { panel = Panel.SYMBOLS; refresh() })
+        bottom.addView(key("🌐", .62f, true) {
+            language = if (language == "ru") "en" else "ru"
+            shifted = false
+            refresh()
+        })
+        bottom.addView(key("☺", .62f, true) { panel = Panel.EMOJI; refresh() })
+        bottom.addView(key(",", .48f) { commit(",") })
+        bottom.addView(key("Пробел", 2.45f, height = keyHeight(), size = 14f) { space() })
+        bottom.addView(key(".", .48f, longAction = { commit("...") }) { commit(".") })
+        bottom.addView(key(actionLabel(), .9f, true) { enter() })
         root.addView(bottom, LinearLayout.LayoutParams(-1, dp(keyHeight())))
     }
 
     private fun symbols(root: LinearLayout) {
-        val rows = listOf("1 2 3 4 5 6 7 8 9 0", "@ # % & - + ( ) /", "* \" ' : ; ! ?")
+        val rows = listOf(
+            "1 2 3 4 5 6 7 8 9 0",
+            "@ # % & - + ( ) /",
+            "* \" ' : ; ! ?",
+            "_ = [ ] { } \\ | ~"
+        )
         rows.forEach { value ->
             val line = row()
             value.split(" ").forEach { symbol -> line.addView(key(symbol, 1f) { commit(symbol) }) }
@@ -127,16 +172,20 @@ class RiburomImeService : InputMethodService() {
         }
         val bottom = row()
         bottom.addView(key("ABC", 1f, true) { panel = Panel.LETTERS; refresh() })
-        bottom.addView(key("☺", .8f, true) { panel = Panel.EMOJI; refresh() })
-        bottom.addView(key("⌫", .9f, true) { deleteOne() })
-        bottom.addView(key("Пробел", 2.8f) { commit(" ") })
-        bottom.addView(key("↵", .9f, true) { enter() })
+        bottom.addView(key("☺", .75f, true) { panel = Panel.EMOJI; refresh() })
+        bottom.addView(key("⌫", .9f, true, longAction = { deleteWord() }) { deleteOne() })
+        bottom.addView(key("Пробел", 2.5f, size = 14f) { space() })
+        bottom.addView(key(actionLabel(), .95f, true) { enter() })
         root.addView(bottom, LinearLayout.LayoutParams(-1, dp(keyHeight())))
     }
 
     private fun emojis(root: LinearLayout) {
-        listOf("😀 😃 😄 😁 😆 😅 😂 🙂 🙃", "😉 😊 😍 🥰 😎 🤩 🥳 😭 😡",
-            "👍 👎 👏 🙌 🙏 ❤️ 💙 ✨ 🔥", "🐱 🐶 🐼 🐸 🦊 🐻 🍕 🍓 ⚽").forEach { value ->
+        listOf(
+            "😀 😃 😄 😁 😆 😅 😂 🙂 🙃",
+            "😉 😊 😍 🥰 😎 🤩 🥳 😭 😡",
+            "👍 👎 👏 🙌 🙏 ❤️ 💙 ✨ 🔥",
+            "🐱 🐶 🐼 🐸 🦊 🐻 🍕 🍓 ⚽"
+        ).forEach { value ->
             val line = row()
             value.split(" ").forEach { emoji -> line.addView(key(emoji, 1f) { commit(emoji) }) }
             root.addView(line, LinearLayout.LayoutParams(-1, dp(keyHeight())))
@@ -150,7 +199,7 @@ class RiburomImeService : InputMethodService() {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (items.isEmpty()) list.addView(text("Пока нет скопированного текста", 14f, false))
         items.forEach { value ->
-            list.addView(key(value.replace("\n", " ").take(75), 1f, false, 44) {
+            list.addView(key(value.replace("\n", " ").take(75), 1f, false, 44, 13f) {
                 commit(value)
                 panel = Panel.LETTERS
                 refresh()
@@ -158,17 +207,37 @@ class RiburomImeService : InputMethodService() {
         }
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
         val bottom = row()
-        bottom.addView(key("Очистить", 1f, true) { prefs.edit().remove("clipboard_history").apply(); refresh() })
+        bottom.addView(key("Очистить", 1f, true) {
+            prefs.edit().remove("clipboard_history").apply()
+            refresh()
+        })
         bottom.addView(key("Назад", 1f, true) { panel = Panel.LETTERS; refresh() })
         root.addView(bottom, LinearLayout.LayoutParams(-1, dp(46)))
     }
 
-    private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+    private fun row() = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+    }
+
+    private fun glass(special: Boolean, radius: Int): GradientDrawable {
+        val base = accent()
+        val light = Color.argb(224, 255, 255, 255)
+        val darkBase = Color.argb(150, 74, 76, 91)
+        val start = if (special) Color.argb(205, Color.red(base), Color.green(base), Color.blue(base))
+            else if (dark()) darkBase else light
+        val end = if (special) Color.argb(175, Color.red(base), Color.green(base), Color.blue(base))
+            else if (dark()) Color.argb(112, 52, 54, 68) else Color.argb(185, 241, 245, 252)
+        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start, end)).apply {
+            cornerRadius = dp(radius).toFloat()
+            setStroke(dp(1), if (dark()) Color.argb(75, 255, 255, 255) else Color.argb(190, 255, 255, 255))
+        }
+    }
 
     private fun tool(value: String, weight: Float, action: () -> Unit) =
         text(value, 13f, true).apply {
             gravity = Gravity.CENTER
-            background = shape(accent(), 16)
+            background = glass(true, 18)
             setTextColor(contrast(accent()))
             setOnClickListener { action() }
             layoutParams = LinearLayout.LayoutParams(0, dp(34), weight).apply {
@@ -176,17 +245,32 @@ class RiburomImeService : InputMethodService() {
             }
         }
 
-    private fun key(value: String, weight: Float, special: Boolean = false, height: Int = keyHeight(), action: () -> Unit) =
-        text(value, if (value.length > 8) 12f else 17f, special).apply {
-            gravity = Gravity.CENTER
-            maxLines = 1
-            background = shape(if (special) accent() else surface(), 12)
-            setTextColor(if (special) contrast(accent()) else foreground())
-            setOnClickListener { vibrate(); action() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(height), weight).apply {
-                setMargins(dp(2), dp(3), dp(2), dp(3))
-            }
+    private fun key(
+        value: String,
+        weight: Float,
+        special: Boolean = false,
+        height: Int = keyHeight(),
+        size: Float = if (value.length > 8) 12f else 17f,
+        longAction: (() -> Unit)? = null,
+        action: () -> Unit
+    ) = text(value, size, special).apply {
+        gravity = Gravity.CENTER
+        maxLines = 1
+        background = glass(special, 13)
+        setTextColor(if (special) contrast(accent()) else foreground())
+        setShadowLayer(1.2f, 0f, dp(1).toFloat(), if (dark()) Color.argb(70, 0, 0, 0) else Color.argb(35, 40, 45, 60))
+        setOnClickListener { vibrate(); action() }
+        setOnLongClickListener {
+            if (longAction != null) {
+                vibrate()
+                longAction.invoke()
+                true
+            } else false
         }
+        layoutParams = LinearLayout.LayoutParams(0, dp(height), weight).apply {
+            setMargins(dp(2), dp(3), dp(2), dp(3))
+        }
+    }
 
     private fun text(value: String, size: Float, bold: Boolean) = TextView(this).apply {
         text = value
@@ -196,20 +280,34 @@ class RiburomImeService : InputMethodService() {
         setPadding(dp(4), 0, dp(4), 0)
     }
 
-    private fun shape(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(radius).toFloat()
-    }
-
     private fun dark() = prefs.getBoolean("dark_theme", false)
-    private fun accent() = try { Color.parseColor(prefs.getString("accent", "#6750A4")) } catch (_: Exception) { Color.rgb(103, 80, 164) }
-    private fun surface() = if (dark()) Color.rgb(54, 53, 59) else Color.WHITE
-    private fun foreground() = if (dark()) Color.rgb(242, 240, 247) else Color.rgb(31, 31, 36)
-    private fun contrast(c: Int) = if ((Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000 > 150) Color.BLACK else Color.WHITE
-    private fun keyHeight() = prefs.getInt("key_height", 48).coerceIn(40, 64)
+    private fun accent() = try {
+        Color.parseColor(prefs.getString("accent", "#6750A4"))
+    } catch (_: Exception) { Color.rgb(103, 80, 164) }
+
+    private fun foreground() = if (dark()) Color.rgb(248, 246, 255) else Color.rgb(35, 37, 46)
+    private fun contrast(c: Int) =
+        if ((Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000 > 150) Color.BLACK else Color.WHITE
+    private fun keyHeight() = prefs.getInt("key_height", 46).coerceIn(40, 64)
     private fun dp(v: Int) = (v * resources.displayMetrics.density + .5f).toInt()
     private fun refresh() { setInputView(keyboard()) }
     private fun commit(value: String) { currentInputConnection?.commitText(value, 1) }
+
+    private fun space() {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val now = System.currentTimeMillis()
+        if (now - lastSpaceAt < 450 && before.endsWith(" ") && before.length >= 2 &&
+            before[before.length - 2].isLetterOrDigit()) {
+            ic.deleteSurroundingText(1, 0)
+            ic.commitText(". ", 1)
+            shifted = true
+            refresh()
+        } else {
+            ic.commitText(" ", 1)
+        }
+        lastSpaceAt = now
+    }
 
     private fun deleteOne() {
         val ic = currentInputConnection ?: return
@@ -217,18 +315,49 @@ class RiburomImeService : InputMethodService() {
         else ic.deleteSurroundingText(1, 0)
     }
 
+    private fun deleteWord() {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(500, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+        val count = before.length - (before.indexOfLast { it.isWhitespace() } + 1)
+        ic.deleteSurroundingText(if (count > 0) count else 1, 0)
+    }
+
+    private fun moveCursor(direction: Int) {
+        val code = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    private fun actionLabel(): String {
+        val action = (currentInputEditorInfo?.imeOptions ?: EditorInfo.IME_ACTION_NONE) and EditorInfo.IME_MASK_ACTION
+        return when (action) {
+            EditorInfo.IME_ACTION_GO -> "Перейти"
+            EditorInfo.IME_ACTION_SEARCH -> "Поиск"
+            EditorInfo.IME_ACTION_SEND -> "Отправить"
+            EditorInfo.IME_ACTION_NEXT -> "Далее"
+            EditorInfo.IME_ACTION_DONE -> "Готово"
+            else -> "↵"
+        }
+    }
+
     private fun enter() {
         val ic = currentInputConnection ?: return
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        val action = (currentInputEditorInfo?.imeOptions ?: EditorInfo.IME_ACTION_NONE) and EditorInfo.IME_MASK_ACTION
+        if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+            ic.performEditorAction(action)
+        } else {
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+        }
     }
 
     private fun vibrate() {
         if (!prefs.getBoolean("haptics", true)) return
         try {
             val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            if (android.os.Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(12, 35))
-            else v.vibrate(12)
+            if (android.os.Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(10, 28))
+            else v.vibrate(10)
         } catch (_: Exception) { }
     }
 
