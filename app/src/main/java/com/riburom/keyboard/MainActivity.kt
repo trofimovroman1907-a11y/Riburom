@@ -145,7 +145,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "История очищена", Toast.LENGTH_SHORT).show()
         })
         page.addView(privacy)
-        page.addView(label("Riburom 1.0.0 • Android 6.0+", 12f, false, Color.GRAY).apply {
+        page.addView(label("Riburom 1.1.0 • Android 6.0+", 12f, false, Color.GRAY).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(18), 0, 0)
         })
