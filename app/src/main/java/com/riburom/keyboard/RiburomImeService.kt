@@ -46,7 +46,7 @@ class RiburomImeService : InputMethodService() {
             variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
             variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
         val before = if (password) "" else currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-        shifted = before.isBlank() || before.lastOrNull() in charArrayOf('.', '!', '?', '\n')
+        shifted = before.isBlank() || (before.lastOrNull()?.let { it in charArrayOf('.', '!', '?', '\n') } == true)
         lastSpaceAt = 0L
 
         if (clipListener == null) {
