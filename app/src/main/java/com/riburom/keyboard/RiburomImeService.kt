@@ -489,7 +489,7 @@ class RiburomImeService : InputMethodService() {
         return TextView(this).apply {
             text = label
             gravity = Gravity.CENTER
-            textSize = textSize
+            this.textSize = textSize
             maxLines = 1
             includeFontPadding = false
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -657,6 +657,13 @@ class RiburomImeService : InputMethodService() {
             connection.commitText(" ", 1)
         }
         lastSpaceTapAt = now
+    }
+
+    private fun moveCursor(direction: Int) {
+        val keyCode = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+        val connection = currentInputConnection ?: return
+        connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
     private fun deleteOne() {
