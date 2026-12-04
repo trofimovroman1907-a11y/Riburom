@@ -241,9 +241,8 @@ class RiburomImeService : InputMethodService() {
         shiftKey = makeKey(
             if (capsState == 2) "⇪" else "⇧",
             KeyTone.FUNCTION,
-            if (language == "ru") 1.5f else 1.5f,
-            onClick = { cycleShift() }
-        )
+            1.5f
+        ) { cycleShift() }
         line.addView(shiftKey, keyParams(if (language == "ru") 1.5f else 1.5f))
 
         letters.forEach { letter ->
