@@ -26,7 +26,7 @@ Native Android keyboard for Russian and English typing.
 - Existing app ID and launcher icon are preserved.
 
 ## Build and install
-GitHub Actions builds the installable APK. The latest file is published under **Releases → Riburom 2.0.0**.
+GitHub Actions builds the installable APK. The latest file is published under **Releases → Riburom 2.0.0**. The published file is named `Riburom.apk` and can be installed directly without extracting an archive.
 Install the APK, open Riburom, tap **Включить Riburom**, enable it in Android input settings, then tap **Выбрать Riburom**.
 
 Minimum Android version: 6.0 (API 23).
