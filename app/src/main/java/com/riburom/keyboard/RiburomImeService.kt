@@ -883,7 +883,19 @@ class RiburomImeService : InputMethodService() {
         onLongPress: (() -> Unit)? = null,
         action: () -> Unit
     ): TextView {
-        return TextView(this).apply {
+        val keyView = TextView(this)
+        var fingerDown = false
+        var longTriggered = false
+        val longPressTask = object : Runnable {
+            override fun run() {
+                if (fingerDown && keyView.isPressed) {
+                    longTriggered = true
+                    onLongPress?.invoke()
+                }
+            }
+        }
+
+        keyView.apply {
             text = label
             gravity = Gravity.CENTER
             textSize = size
@@ -896,64 +908,49 @@ class RiburomImeService : InputMethodService() {
             minHeight = dp(keyHeight())
             isClickable = true
             isFocusable = true
-            setCompoundDrawablesWithIntrinsicBounds(0, 0, 0, 0)
+            tag = weight
             if (icon != 0) {
-                val d = getDrawable(icon)?.mutate()
-                d?.setTint(if (tone == KeyTone.ACTION) actionText() else primaryText())
-                setCompoundDrawablesWithIntrinsicBounds(null, null, null, null)
-                setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
-                // Icons are rendered in a small image overlay to keep text measurement stable.
-                val image = ImageView(this@RiburomImeService).apply {
-                    setImageResource(icon)
-                    imageTintList = ColorStateList.valueOf(if (tone == KeyTone.ACTION) actionText() else primaryText())
-                    layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
-                }
-                tag = image
+                val drawable = getDrawable(icon)?.mutate()
+                drawable?.setTint(if (tone == KeyTone.ACTION) actionText() else primaryText())
+                drawable?.setBounds(0, 0, dp(22), dp(22))
+                setCompoundDrawables(null, drawable, null, null)
+                compoundDrawablePadding = 0
                 text = ""
             }
-            setOnClickListener {
-                vibrate()
-                action()
-            }
+            setOnClickListener { action() }
             setOnTouchListener { view, event ->
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        fingerDown = true
+                        longTriggered = false
+                        view.isPressed = true
                         animateKeyDown(view)
                         vibrate()
-                        if (onLongPress != null) {
-                            handler.postDelayed({
-                                if (view.isPressed) {
-                                    view.tag = "long-pressed"
-                                    onLongPress.invoke()
-                                }
-                            }, 430L)
-                        }
-                        view.isPressed = true
+                        if (onLongPress != null) handler.postDelayed(longPressTask, 430L)
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        val wasLong = view.tag == "long-pressed"
+                        fingerDown = false
+                        handler.removeCallbacks(longPressTask)
                         view.isPressed = false
                         animateKeyUp(view)
-                        if (onLongPress != null) handler.removeCallbacksAndMessages(null)
-                        view.tag = null
-                        if (!wasLong && event.x >= 0 && event.x <= view.width &&
-                            event.y >= 0 && event.y <= view.height) {
-                            view.performClick()
-                        }
+                        val inside = event.x >= 0 && event.x <= view.width &&
+                            event.y >= 0 && event.y <= view.height
+                        if (!longTriggered && inside) view.performClick()
                         true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        fingerDown = false
+                        handler.removeCallbacks(longPressTask)
                         view.isPressed = false
                         animateKeyUp(view)
-                        if (onLongPress != null) handler.removeCallbacksAndMessages(null)
-                        view.tag = null
                         true
                     }
                     else -> true
                 }
             }
         }
+        return keyView
     }
 
     private fun toolbarParams() = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
@@ -1207,10 +1204,6 @@ class RiburomImeService : InputMethodService() {
         return RippleDrawable(ColorStateList.valueOf(Color.argb(alpha, 40, 50, 60)), base, mask)
     }
 
-    private fun toolbarParams() = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-        setMargins(dp(3), dp(1), dp(3), dp(1))
-    }
-
     private fun accentColor() = Color.rgb(94, 116, 135)
     private fun darkMode() = prefs.getBoolean("dark_theme", false)
     private fun primaryText() = if (darkMode()) Color.rgb(245, 247, 250) else Color.rgb(32, 40, 49)
@@ -1295,9 +1288,4 @@ class RiburomImeService : InputMethodService() {
         }.start()
     }
 
-    private fun actionTextSize(): Float = when {
-        actionLabel().length > 8 -> 9f
-        actionLabel().length > 5 -> 10f
-        else -> 18f
-    }
 }
