@@ -23,3 +23,7 @@ Minimum Android version: 6.0 (API 23).
 
 ## Privacy
 Clipboard history remains on-device and is kept only while the keyboard is active; it is not collected in secure password fields. Typed text is not uploaded. Translation sends selected text or the current line to the HTTPS endpoint configured in settings only when the user explicitly taps the translation key. Do not send passwords, verification codes or other sensitive information to translation services.
+
+## Version 1.2.0
+
+The Russian and English letter rows now use a standard staggered layout with consistent letter-key sizing. The number row is optional and disabled by default. The spacebar supports horizontal cursor movement. The previous app ID and launcher icon are preserved.
