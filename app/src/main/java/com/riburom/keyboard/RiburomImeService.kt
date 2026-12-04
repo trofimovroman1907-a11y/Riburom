@@ -22,311 +22,612 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.abs
 
+/**
+ * Riburom IME.
+ *
+ * The existing InputMethodService and settings contract are kept. The keyboard view
+ * is deliberately lightweight: no per-character view rebuilds, consistent key units,
+ * and a restrained translucent material treatment.
+ */
 class RiburomImeService : InputMethodService() {
     private enum class Panel { LETTERS, SYMBOLS, EMOJI, CLIPBOARD }
+    private enum class KeyTone { LETTER, FUNCTION, ACTION }
 
     private var panel = Panel.LETTERS
     private var language = "ru"
-    private var shifted = true
-    private var lastSpaceAt = 0L
-    private var clipboard: android.content.ClipboardManager? = null
-    private var clipListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
+    private var capsState = 1 // 0 = lower, 1 = one-shot shift, 2 = caps lock
+    private var lastShiftTapAt = 0L
+    private var lastSpaceTapAt = 0L
+    private var secureField = false
+    private var numericField = false
+
+    private val letterLabels = mutableListOf<Pair<TextView, String>>()
+    private var shiftKey: TextView? = null
+    private var clipboardManager: android.content.ClipboardManager? = null
+    private var clipboardListener: android.content.ClipboardManager.OnPrimaryClipChangedListener? = null
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("riburom", Context.MODE_PRIVATE) }
 
-    override fun onCreateInputView(): View = keyboard()
+    override fun onCreateInputView(): View = buildKeyboard()
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         val type = info?.inputType ?: InputType.TYPE_CLASS_TEXT
+        val inputClass = type and InputType.TYPE_MASK_CLASS
         val variation = type and InputType.TYPE_MASK_VARIATION
-        val password = variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
-            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
-        val before = if (password) "" else currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
-        shifted = before.isBlank() || (before.lastOrNull()?.let { it in charArrayOf('.', '!', '?', '\n') } == true)
-        lastSpaceAt = 0L
 
-        if (clipListener == null) {
-            clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
-                try {
-                    val clip = clipboard?.primaryClip ?: return@OnPrimaryClipChangedListener
-                    if (clip.itemCount == 0) return@OnPrimaryClipChangedListener
-                    val value = clip.getItemAt(0).coerceToText(this).toString().trim()
-                    if (value.isBlank() || value.length > 4000) return@OnPrimaryClipChangedListener
-                    val list = (listOf(value) + history().filterNot { it == value }).take(20)
-                    val json = JSONArray()
-                    list.forEach { json.put(it) }
-                    prefs.edit().putString("clipboard_history", json.toString()).apply()
-                } catch (_: Exception) { }
-            }
-            clipboard?.addPrimaryClipChangedListener(clipListener!!)
-        }
-        refresh()
+        secureField =
+            (inputClass == InputType.TYPE_CLASS_TEXT && variation in setOf(
+                InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            )) ||
+            (inputClass == InputType.TYPE_CLASS_NUMBER &&
+                variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+
+        numericField = inputClass == InputType.TYPE_CLASS_NUMBER ||
+            inputClass == InputType.TYPE_CLASS_PHONE
+
+        val before = if (secureField) "" else
+            currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        capsState = if (!numericField && (before.isBlank() ||
+            before.lastOrNull()?.let { it in charArrayOf('.', '!', '?', '\n') } == true)) 1 else 0
+        lastSpaceTapAt = 0L
+        if (panel == Panel.CLIPBOARD && secureField) panel = Panel.LETTERS
+
+        updateClipboardObserver()
+        setInputView(buildKeyboard())
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        clipListener?.let { clipboard?.removePrimaryClipChangedListener(it) }
-        clipListener = null
+        removeClipboardObserver()
         super.onFinishInputView(finishingInput)
     }
 
-    private fun history(): List<String> = try {
-        val a = JSONArray(prefs.getString("clipboard_history", "[]"))
-        (0 until a.length()).map { a.getString(it) }
-    } catch (_: Exception) { emptyList() }
+    private fun updateClipboardObserver() {
+        if (secureField) {
+            removeClipboardObserver()
+            return
+        }
+        if (clipboardListener != null) return
 
-    private fun keyboard(): View {
+        clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboardListener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            try {
+                val clip = clipboardManager?.primaryClip ?: return@OnPrimaryClipChangedListener
+                if (clip.itemCount == 0) return@OnPrimaryClipChangedListener
+                val value = clip.getItemAt(0).coerceToText(this).toString().trim()
+                if (value.isBlank() || value.length > 4000) return@OnPrimaryClipChangedListener
+
+                val items = (listOf(value) + clipboardHistory().filterNot { it == value }).take(20)
+                val json = JSONArray()
+                items.forEach { json.put(it) }
+                prefs.edit().putString("clipboard_history", json.toString()).apply()
+            } catch (_: Exception) {
+                // Clipboard access is optional and must never interrupt typing.
+            }
+        }
+        clipboardManager?.addPrimaryClipChangedListener(clipboardListener!!)
+    }
+
+    private fun removeClipboardObserver() {
+        clipboardListener?.let { clipboardManager?.removePrimaryClipChangedListener(it) }
+        clipboardListener = null
+    }
+
+    private fun clipboardHistory(): List<String> = try {
+        val array = JSONArray(prefs.getString("clipboard_history", "[]"))
+        (0 until array.length()).map { array.getString(it) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun buildKeyboard(): View {
+        letterLabels.clear()
+        shiftKey = null
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6), dp(6), dp(6), dp(8))
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                if (dark()) intArrayOf(Color.rgb(29, 31, 40), Color.rgb(45, 43, 58))
-                else intArrayOf(Color.rgb(222, 229, 241), Color.rgb(239, 230, 242))
-            )
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(6), dp(4), dp(7))
+            background = keyboardSurface()
+            clipChildren = false
+            clipToPadding = false
         }
 
-        val bar = row()
-        bar.addView(tool("Riburom", 1.15f) { openSettings() })
-        bar.addView(tool(language.uppercase(), .52f) {
-            language = if (language == "ru") "en" else "ru"
-            panel = Panel.LETTERS
-            refresh()
-        })
-        bar.addView(tool("▤", .52f) { panel = Panel.CLIPBOARD; refresh() })
-        bar.addView(tool("◀", .42f) { moveCursor(-1) })
-        bar.addView(tool("▶", .42f) { moveCursor(1) })
-        bar.addView(tool("⇄", .52f) { translate() })
-        bar.addView(tool("⚙", .48f) { openSettings() })
-        root.addView(bar, LinearLayout.LayoutParams(-1, dp(40)))
+        root.addView(buildToolbar(), LinearLayout.LayoutParams(-1, dp(42)))
+
+        if (numericField) {
+            buildNumberPad(root)
+            return root
+        }
 
         when (panel) {
-            Panel.LETTERS -> letters(root)
-            Panel.SYMBOLS -> symbols(root)
-            Panel.EMOJI -> emojis(root)
-            Panel.CLIPBOARD -> clipboardPanel(root)
+            Panel.LETTERS -> buildLetters(root)
+            Panel.SYMBOLS -> buildSymbols(root)
+            Panel.EMOJI -> buildEmojiPanel(root)
+            Panel.CLIPBOARD -> buildClipboardPanel(root)
         }
         return root
     }
 
-    private fun letters(root: LinearLayout) {
-        val numbers = row()
-        "1234567890".forEach { digit ->
-            numbers.addView(key(digit.toString(), 1f, height = 34, size = 14f) { commit(digit.toString()) })
-        }
-        root.addView(numbers, LinearLayout.LayoutParams(-1, dp(38)))
-
-        val rows = if (language == "ru")
-            listOf("ё й ц у к е н г ш щ з х ъ", "ф ы в а п р о л д ж э", "я ч с м и т ь б ю")
-        else listOf("q w e r t y u i o p", "a s d f g h j k l", "z x c v b n m")
-
-        rows.forEachIndexed { index, value ->
-            val line = row()
-            if (index == 2) line.addView(key(if (shifted) "⇧" else "⬆", 1.15f, true) {
-                shifted = !shifted
-                refresh()
-            })
-            value.split(" ").forEach { char ->
-                val shown = if (shifted) char.uppercase() else char
-                line.addView(key(shown, 1f) {
-                    commit(shown)
-                    if (shifted) { shifted = false; refresh() }
-                })
-            }
-            if (index == 2) line.addView(key("⌫", 1.15f, true, longAction = { deleteWord() }) {
-                deleteOne()
-            })
-            root.addView(line, LinearLayout.LayoutParams(-1, dp(keyHeight())))
-        }
-
-        val bottom = row()
-        bottom.addView(key("?123", .95f, true) { panel = Panel.SYMBOLS; refresh() })
-        bottom.addView(key("🌐", .62f, true) {
+    /**
+     * A compact, evenly spaced toolbar. All buttons use the same height and hit area;
+     * colour is intentionally neutral rather than using the old saturated purple.
+     */
+    private fun buildToolbar(): View {
+        val bar = row()
+        val languageButton = toolbarButton(language.uppercase()) {
             language = if (language == "ru") "en" else "ru"
-            shifted = false
-            refresh()
-        })
-        bottom.addView(key("☺", .62f, true) { panel = Panel.EMOJI; refresh() })
-        bottom.addView(key(",", .48f) { commit(",") })
-        bottom.addView(key("Пробел", 2.45f, height = keyHeight(), size = 14f) { space() })
-        bottom.addView(key(".", .48f, longAction = { commit("...") }) { commit(".") })
-        bottom.addView(key(actionLabel(), .9f, true) { enter() })
-        root.addView(bottom, LinearLayout.LayoutParams(-1, dp(keyHeight())))
-    }
-
-    private fun symbols(root: LinearLayout) {
-        val rows = listOf(
-            "1 2 3 4 5 6 7 8 9 0",
-            "@ # % & - + ( ) /",
-            "* \" ' : ; ! ?",
-            "_ = [ ] { } \\ | ~"
-        )
-        rows.forEach { value ->
-            val line = row()
-            value.split(" ").forEach { symbol -> line.addView(key(symbol, 1f) { commit(symbol) }) }
-            root.addView(line, LinearLayout.LayoutParams(-1, dp(keyHeight())))
+            panel = Panel.LETTERS
+            rebuildKeyboard()
         }
-        val bottom = row()
-        bottom.addView(key("ABC", 1f, true) { panel = Panel.LETTERS; refresh() })
-        bottom.addView(key("☺", .75f, true) { panel = Panel.EMOJI; refresh() })
-        bottom.addView(key("⌫", .9f, true, longAction = { deleteWord() }) { deleteOne() })
-        bottom.addView(key("Пробел", 2.5f, size = 14f) { space() })
-        bottom.addView(key(actionLabel(), .95f, true) { enter() })
-        root.addView(bottom, LinearLayout.LayoutParams(-1, dp(keyHeight())))
+        val emojiButton = toolbarButton("☺") {
+            if (panel == Panel.EMOJI) panel = Panel.LETTERS else panel = Panel.EMOJI
+            rebuildKeyboard()
+        }
+        val clipboardButton = toolbarButton("▤") {
+            if (secureField) {
+                Toast.makeText(this, "Буфер отключён в защищённых полях", Toast.LENGTH_SHORT).show()
+            } else {
+                panel = if (panel == Panel.CLIPBOARD) Panel.LETTERS else Panel.CLIPBOARD
+                rebuildKeyboard()
+            }
+        }
+        val translateButton = toolbarButton("文") { translate() }
+        val settingsButton = toolbarButton("⚙") { openSettings() }
+
+        if (secureField) {
+            clipboardButton.isEnabled = false
+            clipboardButton.alpha = 0.35f
+            translateButton.isEnabled = false
+            translateButton.alpha = 0.35f
+        }
+
+        listOf(languageButton, emojiButton, clipboardButton, translateButton, settingsButton).forEach {
+            bar.addView(it, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(2))
+            })
+        }
+        return bar
     }
 
-    private fun emojis(root: LinearLayout) {
-        listOf(
+    private fun buildLetters(root: LinearLayout) {
+        if (prefs.getBoolean("number_row", false)) {
+            addKeyRow(root, "1234567890".map { char ->
+                makeKey(char.toString(), KeyTone.FUNCTION, 1f) { commit(char.toString()) }
+            })
+        }
+
+        val firstRow = if (language == "ru")
+            listOf("ё", "й", "ц", "у", "к", "е", "н", "г", "ш", "щ", "з", "х", "ъ")
+        else
+            listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
+
+        val secondRow = if (language == "ru")
+            listOf("ф", "ы", "в", "а", "п", "р", "о", "л", "д", "ж", "э")
+        else
+            listOf("a", "s", "d", "f", "g", "h", "j", "k", "l")
+
+        val thirdRow = if (language == "ru")
+            listOf("я", "ч", "с", "м", "и", "т", "ь", "б", "ю")
+        else
+            listOf("z", "x", "c", "v", "b", "n", "m")
+
+        addLetterRow(root, firstRow)
+        addIndentedLetterRow(root, secondRow, if (language == "ru") 0.5f else 0.5f)
+        addBottomLetterRow(root, thirdRow)
+        addTypingControlsRow(root)
+    }
+
+    private fun addLetterRow(root: LinearLayout, letters: List<String>) {
+        val views = letters.map { char -> makeLetterKey(char) }
+        addKeyRow(root, views)
+    }
+
+    private fun addIndentedLetterRow(root: LinearLayout, letters: List<String>, indent: Float) {
+        val line = row()
+        addSpacer(line, indent)
+        letters.forEach { line.addView(makeLetterKey(it), keyParams(1f)) }
+        addSpacer(line, indent)
+        root.addView(line, rowParams())
+    }
+
+    private fun addBottomLetterRow(root: LinearLayout, letters: List<String>) {
+        val line = row()
+        shiftKey = makeKey(
+            if (capsState == 2) "⇪" else "⇧",
+            KeyTone.FUNCTION,
+            if (language == "ru") 1.5f else 1.5f,
+            onClick = { cycleShift() }
+        )
+        line.addView(shiftKey, keyParams(if (language == "ru") 1.5f else 1.5f))
+
+        letters.forEach { letter ->
+            line.addView(makeLetterKey(letter), keyParams(1f))
+        }
+
+        val backspace = makeKey("⌫", KeyTone.FUNCTION, 1.5f, onLongClick = { deleteWord() }) {
+            deleteOne()
+        }
+        line.addView(backspace, keyParams(1.5f))
+        root.addView(line, rowParams())
+    }
+
+    private fun addTypingControlsRow(root: LinearLayout) {
+        val line = row()
+        line.addView(makeKey("?123", KeyTone.FUNCTION, 1.2f, 13f) {
+            panel = Panel.SYMBOLS
+            rebuildKeyboard()
+        }, keyParams(1.2f))
+        line.addView(makeKey(",", KeyTone.LETTER, 0.72f, 18f, onLongClick = { commit("?") }) {
+            commit(",")
+        }, keyParams(0.72f))
+        line.addView(makeKey("☺", KeyTone.FUNCTION, 0.82f, 18f) {
+            panel = Panel.EMOJI
+            rebuildKeyboard()
+        }, keyParams(0.82f))
+        line.addView(makeKey(if (language == "ru") "Русский" else "English", KeyTone.LETTER, 4.25f, 11f) {
+            insertSpace()
+        }, keyParams(4.25f))
+        line.addView(makeKey(".", KeyTone.LETTER, 0.72f, 18f, onLongClick = { commit("!") }) {
+            commit(".")
+            capsState = 1
+            updateLetterLabels()
+        }, keyParams(0.72f))
+        line.addView(makeKey(actionLabel(), KeyTone.ACTION, 1.5f, actionTextSize()) {
+            performEnter()
+        }, keyParams(1.5f))
+        root.addView(line, rowParams())
+    }
+
+    private fun buildSymbols(root: LinearLayout) {
+        addKeyRow(root, listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0").map {
+            makeKey(it, KeyTone.LETTER, 1f) { commit(it) }
+        })
+        addIndentedTextRow(root, listOf("@", "#", "$", "%", "&", "-", "+", "(", ")", "/"))
+        val third = row()
+        addSpacer(third, 0.55f)
+        listOf("*", "\"","'", ":", ";", "!", "?").forEach { symbol ->
+            third.addView(makeKey(symbol, KeyTone.LETTER, 1f) { commit(symbol) }, keyParams(1f))
+        }
+        third.addView(makeKey("⌫", KeyTone.FUNCTION, 1.3f, onLongClick = { deleteWord() }) { deleteOne() }, keyParams(1.3f))
+        addSpacer(third, 0.55f)
+        root.addView(third, rowParams())
+
+        val fourth = row()
+        fourth.addView(makeKey("ABC", KeyTone.FUNCTION, 1.3f, 13f) {
+            panel = Panel.LETTERS
+            rebuildKeyboard()
+        }, keyParams(1.3f))
+        fourth.addView(makeKey("=", KeyTone.LETTER, 0.8f) { commit("=") }, keyParams(0.8f))
+        fourth.addView(makeKey("_", KeyTone.LETTER, 0.8f) { commit("_") }, keyParams(0.8f))
+        fourth.addView(makeKey("Русский", KeyTone.LETTER, 4.1f, 11f) { insertSpace() }, keyParams(4.1f))
+        fourth.addView(makeKey(".", KeyTone.LETTER, 0.8f) { commit(".") }, keyParams(0.8f))
+        fourth.addView(makeKey(actionLabel(), KeyTone.ACTION, 1.5f, actionTextSize()) { performEnter() }, keyParams(1.5f))
+        root.addView(fourth, rowParams())
+    }
+
+    private fun addIndentedTextRow(root: LinearLayout, values: List<String>) {
+        val line = row()
+        addSpacer(line, 0.5f)
+        values.forEach { value -> line.addView(makeKey(value, KeyTone.LETTER, 1f) { commit(value) }, keyParams(1f)) }
+        addSpacer(line, 0.5f)
+        root.addView(line, rowParams())
+    }
+
+    private fun buildEmojiPanel(root: LinearLayout) {
+        val emojiRows = listOf(
             "😀 😃 😄 😁 😆 😅 😂 🙂 🙃",
             "😉 😊 😍 🥰 😎 🤩 🥳 😭 😡",
             "👍 👎 👏 🙌 🙏 ❤️ 💙 ✨ 🔥",
             "🐱 🐶 🐼 🐸 🦊 🐻 🍕 🍓 ⚽"
-        ).forEach { value ->
+        )
+        emojiRows.forEach { lineText ->
             val line = row()
-            value.split(" ").forEach { emoji -> line.addView(key(emoji, 1f) { commit(emoji) }) }
-            root.addView(line, LinearLayout.LayoutParams(-1, dp(keyHeight())))
+            lineText.split(" ").forEach { emoji ->
+                line.addView(makeKey(emoji, KeyTone.LETTER, 1f, 21f) { commit(emoji) }, keyParams(1f))
+            }
+            root.addView(line, rowParams())
         }
-        root.addView(key("ABC", 1f, true) { panel = Panel.LETTERS; refresh() },
-            LinearLayout.LayoutParams(-1, dp(keyHeight())))
+        val bottom = row()
+        bottom.addView(makeKey("ABC", KeyTone.FUNCTION, 1.3f, 13f) {
+            panel = Panel.LETTERS
+            rebuildKeyboard()
+        }, keyParams(1.3f))
+        bottom.addView(makeKey("⌫", KeyTone.FUNCTION, 1.2f, onLongClick = { deleteWord() }) { deleteOne() }, keyParams(1.2f))
+        bottom.addView(makeKey("Пробел", KeyTone.LETTER, 3.8f, 12f) { insertSpace() }, keyParams(3.8f))
+        bottom.addView(makeKey(actionLabel(), KeyTone.ACTION, 1.5f, actionTextSize()) { performEnter() }, keyParams(1.5f))
+        root.addView(bottom, rowParams())
     }
 
-    private fun clipboardPanel(root: LinearLayout) {
-        val items = history()
+    private fun buildClipboardPanel(root: LinearLayout) {
+        val items = clipboardHistory()
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        if (items.isEmpty()) list.addView(text("Пока нет скопированного текста", 14f, false))
-        items.forEach { value ->
-            list.addView(key(value.replace("\n", " ").take(75), 1f, false, 44, 13f) {
-                commit(value)
-                panel = Panel.LETTERS
-                refresh()
+        if (items.isEmpty()) {
+            list.addView(TextView(this).apply {
+                text = "Скопированный текст появится здесь"
+                textSize = 14f
+                setTextColor(primaryText())
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(-1, dp(80))
             })
         }
-        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        items.forEach { value ->
+            val item = TextView(this).apply {
+                text = value.replace("\n", " ").take(110)
+                textSize = 14f
+                maxLines = 2
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(primaryText())
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = keyBackground(KeyTone.LETTER)
+                setOnClickListener {
+                    currentInputConnection?.commitText(value, 1)
+                    panel = Panel.LETTERS
+                    rebuildKeyboard()
+                }
+            }
+            list.addView(item, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                setMargins(dp(2), dp(2), dp(2), dp(3))
+            })
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(list)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
         val bottom = row()
-        bottom.addView(key("Очистить", 1f, true) {
+        bottom.addView(makeKey("Очистить", KeyTone.FUNCTION, 1.5f, 12f) {
             prefs.edit().remove("clipboard_history").apply()
-            refresh()
-        })
-        bottom.addView(key("Назад", 1f, true) { panel = Panel.LETTERS; refresh() })
-        root.addView(bottom, LinearLayout.LayoutParams(-1, dp(46)))
+            rebuildKeyboard()
+        }, keyParams(1.5f))
+        bottom.addView(makeKey("ABC", KeyTone.ACTION, 1.5f, 13f) {
+            panel = Panel.LETTERS
+            rebuildKeyboard()
+        }, keyParams(1.5f))
+        root.addView(bottom, rowParams())
+    }
+
+    private fun buildNumberPad(root: LinearLayout) {
+        val rows = listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+            listOf("-", "0", ".")
+        )
+        rows.forEach { values ->
+            val line = row()
+            values.forEach { value ->
+                line.addView(makeKey(value, KeyTone.LETTER, 1f, 22f) { commit(value) }, keyParams(1f))
+            }
+            root.addView(line, rowParams())
+        }
+        val bottom = row()
+        bottom.addView(makeKey("⌫", KeyTone.FUNCTION, 1.3f, onLongClick = { deleteWord() }) { deleteOne() }, keyParams(1.3f))
+        bottom.addView(makeKey("Готово", KeyTone.ACTION, 2.2f, 13f) { performEnter() }, keyParams(2.2f))
+        root.addView(bottom, rowParams())
+    }
+
+    private fun makeLetterKey(letter: String): TextView {
+        val view = makeKey(displayLetter(letter), KeyTone.LETTER, 1f, 22f) {
+            val value = if (capsState > 0) letter.uppercase() else letter
+            currentInputConnection?.commitText(value, 1)
+            if (capsState == 1) {
+                capsState = 0
+                updateLetterLabels()
+            }
+        }
+        letterLabels.add(view to letter)
+        return view
+    }
+
+    private fun makeKey(
+        label: String,
+        tone: KeyTone,
+        weight: Float,
+        textSize: Float = when {
+            label.length > 7 -> 10f
+            label.length > 4 -> 12f
+            tone == KeyTone.LETTER -> 21f
+            else -> 17f
+        },
+        onLongClick: (() -> Unit)? = null,
+        action: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = textSize
+            maxLines = 1
+            includeFontPadding = false
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(if (tone == KeyTone.ACTION) actionText() else primaryText())
+            background = keyBackground(tone)
+            minHeight = dp(keyHeight())
+            isClickable = true
+            setOnClickListener {
+                vibrate()
+                action()
+            }
+            setOnLongClickListener {
+                if (onLongClick != null) {
+                    vibrate()
+                    onLongClick.invoke()
+                    true
+                } else {
+                    false
+                }
+            }
+            tag = weight
+        }
+    }
+
+    private fun toolbarButton(label: String, action: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = if (label.length > 2) 12f else 19f
+            includeFontPadding = false
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(primaryText())
+            background = toolbarButtonBackground()
+            setOnClickListener { vibrate(); action() }
+        }
+    }
+
+    private fun addKeyRow(root: LinearLayout, keys: List<TextView>) {
+        val line = row()
+        keys.forEach { key ->
+            val weight = (key.tag as? Float) ?: 1f
+            line.addView(key, keyParams(weight))
+        }
+        root.addView(line, rowParams())
+    }
+
+    private fun addSpacer(line: LinearLayout, weight: Float) {
+        line.addView(View(this), LinearLayout.LayoutParams(0, 1, weight))
     }
 
     private fun row() = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
+        clipChildren = false
+        clipToPadding = false
     }
 
-    private fun glass(special: Boolean, radius: Int): GradientDrawable {
-        val base = accent()
-        val light = Color.argb(224, 255, 255, 255)
-        val darkBase = Color.argb(150, 74, 76, 91)
-        val start = if (special) Color.argb(205, Color.red(base), Color.green(base), Color.blue(base))
-            else if (dark()) darkBase else light
-        val end = if (special) Color.argb(175, Color.red(base), Color.green(base), Color.blue(base))
-            else if (dark()) Color.argb(112, 52, 54, 68) else Color.argb(185, 241, 245, 252)
-        return GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(start, end)).apply {
-            cornerRadius = dp(radius).toFloat()
-            setStroke(dp(1), if (dark()) Color.argb(75, 255, 255, 255) else Color.argb(190, 255, 255, 255))
-        }
-    }
-
-    private fun tool(value: String, weight: Float, action: () -> Unit) =
-        text(value, 13f, true).apply {
-            gravity = Gravity.CENTER
-            background = glass(true, 18)
-            setTextColor(contrast(accent()))
-            setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(0, dp(34), weight).apply {
-                setMargins(dp(2), dp(2), dp(2), dp(4))
-            }
-        }
-
-    private fun key(
-        value: String,
-        weight: Float,
-        special: Boolean = false,
-        height: Int = keyHeight(),
-        size: Float = if (value.length > 8) 12f else 17f,
-        longAction: (() -> Unit)? = null,
-        action: () -> Unit
-    ) = text(value, size, special).apply {
-        gravity = Gravity.CENTER
-        maxLines = 1
-        background = glass(special, 13)
-        setTextColor(if (special) contrast(accent()) else foreground())
-        setShadowLayer(1.2f, 0f, dp(1).toFloat(), if (dark()) Color.argb(70, 0, 0, 0) else Color.argb(35, 40, 45, 60))
-        setOnClickListener { vibrate(); action() }
-        setOnLongClickListener {
-            if (longAction != null) {
-                vibrate()
-                longAction.invoke()
-                true
-            } else false
-        }
-        layoutParams = LinearLayout.LayoutParams(0, dp(height), weight).apply {
+    private fun keyParams(weight: Float) =
+        LinearLayout.LayoutParams(0, dp(keyHeight()), weight).apply {
             setMargins(dp(2), dp(3), dp(2), dp(3))
         }
-    }
 
-    private fun text(value: String, size: Float, bold: Boolean) = TextView(this).apply {
-        text = value
-        textSize = size
-        typeface = if (bold) Typeface.create("sans-serif-medium", 0) else Typeface.create("sans-serif", 0)
-        setTextColor(foreground())
-        setPadding(dp(4), 0, dp(4), 0)
-    }
+    private fun rowParams() =
+        LinearLayout.LayoutParams(-1, dp(keyHeight() + 6))
 
-    private fun dark() = prefs.getBoolean("dark_theme", false)
-    private fun accent() = try {
-        Color.parseColor(prefs.getString("accent", "#6750A4"))
-    } catch (_: Exception) { Color.rgb(103, 80, 164) }
+    private fun displayLetter(letter: String): String =
+        if (capsState > 0) letter.uppercase() else letter
 
-    private fun foreground() = if (dark()) Color.rgb(248, 246, 255) else Color.rgb(35, 37, 46)
-    private fun contrast(c: Int) =
-        if ((Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000 > 150) Color.BLACK else Color.WHITE
-    private fun keyHeight() = prefs.getInt("key_height", 46).coerceIn(40, 64)
-    private fun dp(v: Int) = (v * resources.displayMetrics.density + .5f).toInt()
-    private fun refresh() { setInputView(keyboard()) }
-    private fun commit(value: String) { currentInputConnection?.commitText(value, 1) }
-
-    private fun space() {
-        val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+    private fun cycleShift() {
         val now = System.currentTimeMillis()
-        if (now - lastSpaceAt < 450 && before.endsWith(" ") && before.length >= 2 &&
-            before[before.length - 2].isLetterOrDigit()) {
-            ic.deleteSurroundingText(1, 0)
-            ic.commitText(". ", 1)
-            shifted = true
-            refresh()
-        } else {
-            ic.commitText(" ", 1)
+        capsState = when {
+            capsState == 0 -> 1
+            capsState == 1 && now - lastShiftTapAt < 420 -> 2
+            else -> 0
         }
-        lastSpaceAt = now
+        lastShiftTapAt = now
+        updateLetterLabels()
+    }
+
+    private fun updateLetterLabels() {
+        letterLabels.forEach { (view, letter) ->
+            view.text = displayLetter(letter)
+        }
+        shiftKey?.let {
+            it.text = if (capsState == 2) "⇪" else "⇧"
+            it.background = keyBackground(if (capsState == 0) KeyTone.FUNCTION else KeyTone.ACTION)
+        }
+    }
+
+    private fun keyboardSurface(): GradientDrawable {
+        val top = if (darkMode()) Color.rgb(35, 41, 49) else Color.rgb(218, 224, 232)
+        val bottom = if (darkMode()) Color.rgb(29, 34, 41) else Color.rgb(207, 215, 225)
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom)).apply {
+            cornerRadius = dp(15).toFloat()
+            setStroke(dp(1), if (darkMode()) Color.argb(28, 255, 255, 255) else Color.argb(95, 255, 255, 255))
+        }
+    }
+
+    /**
+     * Glass-like key surface: a restrained translucent gradient and a fine edge,
+     * not glow, neon, bubbles, or a blur filter on the letters themselves.
+     */
+    private fun keyBackground(tone: KeyTone): GradientDrawable {
+        val dark = darkMode()
+        val colors = when {
+            dark && tone == KeyTone.LETTER ->
+                intArrayOf(Color.argb(244, 72, 81, 92), Color.argb(232, 55, 64, 75))
+            dark && tone == KeyTone.FUNCTION ->
+                intArrayOf(Color.argb(228, 62, 72, 84), Color.argb(218, 46, 56, 68))
+            dark ->
+                intArrayOf(Color.argb(242, 103, 125, 148), Color.argb(228, 79, 99, 122))
+            tone == KeyTone.LETTER ->
+                intArrayOf(Color.argb(248, 255, 255, 255), Color.argb(238, 244, 247, 251))
+            tone == KeyTone.FUNCTION ->
+                intArrayOf(Color.argb(244, 226, 232, 239), Color.argb(232, 211, 219, 228))
+            else ->
+                intArrayOf(Color.argb(246, 190, 207, 225), Color.argb(240, 173, 194, 216))
+        }
+        val edge = if (dark) Color.argb(65, 255, 255, 255) else Color.argb(205, 255, 255, 255)
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors).apply {
+            cornerRadius = dp(8).toFloat()
+            setStroke(dp(1), edge)
+        }
+    }
+
+    private fun toolbarButtonBackground(): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(if (darkMode()) Color.argb(24, 255, 255, 255) else Color.argb(45, 255, 255, 255))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), if (darkMode()) Color.argb(35, 255, 255, 255) else Color.argb(95, 255, 255, 255))
+        }
+
+    private fun darkMode() = prefs.getBoolean("dark_theme", false)
+    private fun primaryText() = if (darkMode()) Color.rgb(246, 248, 251) else Color.rgb(31, 39, 49)
+    private fun actionText() = if (darkMode()) Color.WHITE else Color.rgb(29, 43, 58)
+    private fun keyHeight() = prefs.getInt("key_height", 46).coerceIn(42, 58)
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+    private fun rebuildKeyboard() { setInputView(buildKeyboard()) }
+
+    private fun commit(value: String) {
+        currentInputConnection?.commitText(value, 1)
+        if (value.length == 1 && value[0].isLetter() && capsState == 1) {
+            capsState = 0
+            updateLetterLabels()
+        } else if (value in listOf(".", "!", "?", "\n")) {
+            capsState = 1
+            updateLetterLabels()
+        }
+    }
+
+    private fun insertSpace() {
+        val connection = currentInputConnection ?: return
+        val before = connection.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+        val now = System.currentTimeMillis()
+        val previous = before.dropLast(1).lastOrNull()
+        val isDoubleSpace = now - lastSpaceTapAt < 450 &&
+            before.endsWith(" ") && previous?.isLetterOrDigit() == true
+
+        if (isDoubleSpace) {
+            connection.deleteSurroundingText(1, 0)
+            connection.commitText(". ", 1)
+            capsState = 1
+            updateLetterLabels()
+        } else {
+            connection.commitText(" ", 1)
+        }
+        lastSpaceTapAt = now
     }
 
     private fun deleteOne() {
-        val ic = currentInputConnection ?: return
-        if (android.os.Build.VERSION.SDK_INT >= 24) ic.deleteSurroundingTextInCodePoints(1, 0)
-        else ic.deleteSurroundingText(1, 0)
+        val connection = currentInputConnection ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            connection.deleteSurroundingTextInCodePoints(1, 0)
+        } else {
+            connection.deleteSurroundingText(1, 0)
+        }
     }
 
     private fun deleteWord() {
-        val ic = currentInputConnection ?: return
-        val before = ic.getTextBeforeCursor(500, 0)?.toString().orEmpty()
+        val connection = currentInputConnection ?: return
+        val before = connection.getTextBeforeCursor(500, 0)?.toString().orEmpty()
         if (before.isEmpty()) return
-        val count = before.length - (before.indexOfLast { it.isWhitespace() } + 1)
-        ic.deleteSurroundingText(if (count > 0) count else 1, 0)
-    }
-
-    private fun moveCursor(direction: Int) {
-        val code = if (direction < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
-        currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
-        currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        var start = before.length
+        while (start > 0 && before[start - 1].isWhitespace()) start--
+        while (start > 0 && !before[start - 1].isWhitespace()) start--
+        connection.deleteSurroundingText(before.length - start, 0)
     }
 
     private fun actionLabel(): String {
@@ -341,77 +642,107 @@ class RiburomImeService : InputMethodService() {
         }
     }
 
-    private fun enter() {
-        val ic = currentInputConnection ?: return
+    private fun actionTextSize(): Float =
+        if (actionLabel().length > 7) 9.5f else if (actionLabel().length > 4) 11f else 18f
+
+    private fun performEnter() {
+        val connection = currentInputConnection ?: return
         val action = (currentInputEditorInfo?.imeOptions ?: EditorInfo.IME_ACTION_NONE) and EditorInfo.IME_MASK_ACTION
         if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
-            ic.performEditorAction(action)
+            connection.performEditorAction(action)
         } else {
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+            connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+            connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
         }
+        capsState = 1
+        updateLetterLabels()
     }
 
     private fun vibrate() {
         if (!prefs.getBoolean("haptics", true)) return
         try {
-            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            if (android.os.Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(10, 28))
-            else v.vibrate(10)
-        } catch (_: Exception) { }
+            val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(VibrationEffect.createOneShot(8, 24))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(8)
+            }
+        } catch (_: Exception) {
+            // Haptics are optional.
+        }
     }
 
     private fun openSettings() {
-        startActivity(android.content.Intent(this, MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        startActivity(
+            android.content.Intent(this, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 
     private fun translate() {
-        val ic = currentInputConnection ?: return
-        val selected = ic.getSelectedText(0)?.toString().orEmpty()
-        val before = if (selected.isNotBlank()) "" else ic.getTextBeforeCursor(700, 0)?.toString().orEmpty()
+        if (secureField) return
+        val connection = currentInputConnection ?: return
+        val selected = connection.getSelectedText(0)?.toString().orEmpty()
+        val before = if (selected.isNotBlank()) "" else
+            connection.getTextBeforeCursor(700, 0)?.toString().orEmpty()
         val source = if (selected.isNotBlank()) selected else before.substringAfterLast('\n').trimEnd()
+
         if (source.isBlank()) {
             Toast.makeText(this, "Выдели текст или напиши строку", Toast.LENGTH_SHORT).show()
             return
         }
+
         val endpoint = prefs.getString("translate_url", "https://libretranslate.de/translate").orEmpty()
         val apiKey = prefs.getString("translate_key", "").orEmpty()
         val target = if (language == "ru") "en" else "ru"
         Toast.makeText(this, "Перевожу…", Toast.LENGTH_SHORT).show()
+
         Thread {
-            var result: String? = null
+            var translated: String? = null
             var failure: String? = null
-            var connection: HttpURLConnection? = null
+            var connectionHttp: HttpURLConnection? = null
             try {
-                connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                connectionHttp = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 7000
                     readTimeout = 10000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
-                val request = JSONObject().put("q", source).put("source", "auto")
-                    .put("target", target).put("format", "text")
+                val request = JSONObject()
+                    .put("q", source)
+                    .put("source", "auto")
+                    .put("target", target)
+                    .put("format", "text")
                 if (apiKey.isNotBlank()) request.put("api_key", apiKey)
-                connection.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-                val status = connection.responseCode
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                connectionHttp.outputStream.use {
+                    it.write(request.toString().toByteArray(Charsets.UTF_8))
+                }
+                val status = connectionHttp.responseCode
+                val stream = if (status in 200..299) connectionHttp.inputStream else connectionHttp.errorStream
                 val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                 if (status !in 200..299) throw IllegalStateException("HTTP $status")
-                result = JSONObject(response).optString("translatedText").takeIf { it.isNotBlank() }
+                translated = JSONObject(response).optString("translatedText").takeIf { it.isNotBlank() }
                     ?: throw IllegalStateException("Сервис не вернул перевод")
-            } catch (e: Exception) {
-                failure = e.message ?: "Не удалось подключиться"
-            } finally { connection?.disconnect() }
+            } catch (error: Exception) {
+                failure = error.message ?: "Не удалось подключиться"
+            } finally {
+                connectionHttp?.disconnect()
+            }
+
             handler.post {
-                if (result != null) {
-                    if (selected.isNotBlank()) currentInputConnection?.commitText(result!!, 1)
-                    else {
+                if (translated != null) {
+                    if (selected.isNotBlank()) {
+                        currentInputConnection?.commitText(translated!!, 1)
+                    } else {
                         currentInputConnection?.deleteSurroundingText(source.length, 0)
-                        currentInputConnection?.commitText(result!!, 1)
+                        currentInputConnection?.commitText(translated!!, 1)
                     }
                     Toast.makeText(this, "Готово", Toast.LENGTH_SHORT).show()
-                } else Toast.makeText(this, failure ?: "Ошибка перевода", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, failure ?: "Ошибка перевода", Toast.LENGTH_LONG).show()
+                }
             }
         }.start()
     }
