@@ -1,19 +1,20 @@
 # Riburom
 
-Native Android keyboard with a Material You-inspired interface.
+Riburom is a native Android keyboard with Russian and English layouts.
 
-## Included
-- Russian and English layouts.
-- Six accent colors, dark theme and adjustable key height.
-- Local clipboard history (up to 20 text entries).
-- Emoji and symbol panels.
-- Optional LibreTranslate-compatible translation, started only by tapping the translate key.
-- Optional haptic feedback.
+## Keyboard
+- Familiar staggered QWERTY/JCUKEN layout with consistent key sizing.
+- Calm light and dark themes with translucent glass-like key surfaces.
+- Optional number row (off by default).
+- Spacebar swipe moves the text cursor.
+- Shift, caps lock, sentence capitalization, double-space period and long-press word deletion.
+- Emoji, symbols and local clipboard panels.
+- Context-aware Enter key for Search, Done, Send, Next and Go fields.
+- Optional haptic feedback and optional user-triggered translation.
 
 ## Build
-GitHub Actions builds a debug APK on every push to \`main\`. Download it from **Actions → Android APK → Artifacts**.
-
-For a local build run \`gradle assembleDebug\` in the project directory.
+GitHub Actions builds the installable APK on every push to `main`.
+The latest installable file is published under **Releases → Riburom 1.2.0**.
 
 ## Install
 Install the APK, open Riburom, tap **Включить Riburom**, enable it in Android input settings, then tap **Выбрать Riburom**.
@@ -21,4 +22,4 @@ Install the APK, open Riburom, tap **Включить Riburom**, enable it in An
 Minimum Android version: 6.0 (API 23).
 
 ## Privacy
-Clipboard history remains on-device and can be cleared in settings. The keyboard does not upload typed text. Translation sends only selected text or the current line to the HTTPS endpoint configured in settings, when the user explicitly taps the translation key. Do not send passwords, verification codes or other sensitive information to translation services.
+Clipboard history remains on-device and is kept only while the keyboard is active; it is not collected in secure password fields. Typed text is not uploaded. Translation sends selected text or the current line to the HTTPS endpoint configured in settings only when the user explicitly taps the translation key. Do not send passwords, verification codes or other sensitive information to translation services.
