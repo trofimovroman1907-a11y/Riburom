@@ -38,6 +38,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
         fun popupController(): KeyPopupController
         fun isKeyPreviewEnabled(): Boolean
         fun longPressDelayMs(): Long
+        fun animationStyle(): String
         fun performKeyFeedback(heavy: Boolean)
     }
 
@@ -111,7 +112,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val idx = event.actionIndex
                 val id = event.getPointerId(idx)
-                val x = event.getX(idx)
+                val x = event.getX(iOr(idx, event))
                 val y = event.getY(idx)
                 handlePointerUp(id, x, y)
             }
@@ -122,11 +123,12 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
         return true
     }
 
+    private fun iOr(idx: Int, event: MotionEvent): Int = idx
+
     private fun handlePointerDown(pointerId: Int, x: Float, y: Float, rawX: Float) {
         val target = findBestTarget(x, y) ?: return
         val h = host ?: return
 
-        // Rollover: commit any already-held letter/symbol pointer in exact press order
         if (target.kind != KeyKind.SHIFT) {
             sessions.values.toList().forEach { prev ->
                 if (prev.target.kind == KeyKind.SHIFT) {
@@ -137,6 +139,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                     clearTimers(prev)
                     prev.committed = true
                     prev.target.view.isPressed = false
+                    KeyAnimator.onKeyUp(prev.target.view, h.animationStyle())
                     prev.target.onTap?.invoke()
                 }
             }
@@ -152,6 +155,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
         )
         sessions[pointerId] = session
         target.view.isPressed = true
+        KeyAnimator.onKeyDown(target.view, h.animationStyle())
         h.performKeyFeedback(false)
 
         when (target.kind) {
@@ -176,9 +180,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                     handler.postDelayed(openAlt, h.longPressDelayMs())
                 }
             }
-            KeyKind.SHIFT -> {
-                target.onShiftDown?.invoke()
-            }
+            KeyKind.SHIFT -> target.onShiftDown?.invoke()
             KeyKind.BACKSPACE -> {
                 val repeatTask = object : Runnable {
                     override fun run() {
@@ -240,7 +242,6 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                 if (session.altOpened) {
                     h.popupController().updateAltDrag(rawX)
                 } else if (!session.committed) {
-                    // If finger slides clearly onto another letter key before lifting, switch preview smoothly
                     val movedDist = hypot((x - session.downX).toDouble(), (y - session.downY).toDouble())
                     if (movedDist > dp(16)) {
                         val hovered = findTargetStrict(x, y)
@@ -249,8 +250,10 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                         ) {
                             clearTimers(session)
                             session.target.view.isPressed = false
+                            KeyAnimator.onKeyUp(session.target.view, h.animationStyle())
                             session.target = hovered
                             hovered.view.isPressed = true
+                            KeyAnimator.onKeyDown(hovered.view, h.animationStyle())
                             if (h.isKeyPreviewEnabled()) {
                                 val lbl = hovered.previewLabel?.invoke().orEmpty()
                                 if (lbl.isNotEmpty()) {
@@ -296,6 +299,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
         val h = host
         clearTimers(session)
         session.target.view.isPressed = false
+        if (h != null) KeyAnimator.onKeyUp(session.target.view, h.animationStyle())
 
         when (session.target.kind) {
             KeyKind.LETTER, KeyKind.SYMBOL -> {
@@ -310,9 +314,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                     }
                 }
             }
-            KeyKind.SHIFT -> {
-                session.target.onShiftUp?.invoke(session.typedWhileShiftHeld)
-            }
+            KeyKind.SHIFT -> session.target.onShiftUp?.invoke(session.typedWhileShiftHeld)
             KeyKind.BACKSPACE -> {
                 if (session.bsSwipeDeleting) {
                     val deleted = session.bsSwipeBuffer.toString()
@@ -322,9 +324,7 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
                 }
             }
             KeyKind.SPACE -> {
-                if (!session.spaceCursorGesture && !session.longTriggered) {
-                    session.target.onTap?.invoke()
-                }
+                if (!session.spaceCursorGesture && !session.longTriggered) session.target.onTap?.invoke()
             }
             KeyKind.SIMPLE -> {
                 if (!session.committed && !session.longTriggered) {
@@ -334,15 +334,15 @@ class MultiTouchKeyGrid(context: Context) : LinearLayout(context) {
             }
         }
 
-        if (sessions.isEmpty()) {
-            h?.popupController()?.hidePreview()
-        }
+        if (sessions.isEmpty()) h?.popupController()?.hidePreview()
     }
 
     private fun cancelAllSessions() {
+        val style = host?.animationStyle() ?: KeyAnimator.STYLE_OFF
         sessions.values.forEach { s ->
             clearTimers(s)
             s.target.view.isPressed = false
+            KeyAnimator.onKeyUp(s.target.view, style)
         }
         sessions.clear()
         host?.popupController()?.dismissAll()
