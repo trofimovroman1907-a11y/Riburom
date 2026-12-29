@@ -7,9 +7,8 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,7 +19,6 @@ import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -37,35 +35,48 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.max
+import java.util.concurrent.atomic.AtomicInteger
 
-class RiburomImeService : InputMethodService() {
+class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks {
 
     private enum class Panel { LETTERS, SYMBOLS, EMOJI, CLIPBOARD, TEXT_EDIT }
     private enum class KeyTone { LETTER, FUNCTION, ACTION }
     private enum class OneHanded { OFF, RIGHT, LEFT }
 
+    private data class SuggestionItem(
+        val display: String,
+        val commitValue: String,
+        val replaceToken: Boolean = true,
+        val appendSpace: Boolean = true,
+        val isUndo: Boolean = false,
+        val isMath: Boolean = false
+    )
+
     private var panel = Panel.LETTERS
     private var symbolsPage = 1
     private var language = "ru"
     private var capsState = 1 // 0 = lower, 1 = shift, 2 = caps lock
+    private var shiftStateBeforeHold = 0
     private var oneHanded = OneHanded.OFF
     private var textSelectMode = false
+    private var translateBarOpen = false
+    private var translateSrc = "auto"
+    private var translateDst = "en"
+    private var lastTranslatePreview = ""
+    private var lastTranslateSource = ""
+    private val translateSeq = AtomicInteger(0)
 
     private var lastShiftTapAt = 0L
     private var lastSpaceTapAt = 0L
     private var secureField = false
     private var numericField = false
     private var emojiCategory = 1
+    private var lastCommittedWord = ""
 
     private var spellSession: SpellCheckerSession? = null
     private var requestedWord = ""
-    private var suggestions = emptyList<String>()
+    private var suggestions = emptyList<SuggestionItem>()
     private var forceToolbar = false
     private var lastDeletedSwipeText: String? = null
     private var recentClipChip: String? = null
@@ -74,6 +85,7 @@ class RiburomImeService : InputMethodService() {
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("riburom", Context.MODE_PRIVATE) }
     private val popups by lazy { KeyPopupController(this) }
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     private lateinit var palette: GboardPalette
 
     private val letterLabels = mutableListOf<Pair<TextView, String>>()
@@ -83,10 +95,13 @@ class RiburomImeService : InputMethodService() {
     private var topSuggestionRow: LinearLayout? = null
     private val suggestionViews = mutableListOf<TextView>()
     private var clipChipView: TextView? = null
+    private var translateStatusTv: TextView? = null
+    private var translateApplyBtn: TextView? = null
 
     private var clipboardManager: ClipboardManager? = null
     private var clipboardListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     private val suggestionRequest = Runnable { requestSystemSuggestions() }
+    private val liveTranslateTask = Runnable { runLiveTranslate(applyImmediately = false) }
 
     private val spellListener = object : SpellCheckerSession.SpellCheckerSessionListener {
         override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {
@@ -100,8 +115,14 @@ class RiburomImeService : InputMethodService() {
             }
             handler.post {
                 if (!secureField && currentWord().equals(requestedWord, ignoreCase = true) && candidates.isNotEmpty()) {
-                    val merged = LinkedHashSet<String>(suggestions)
-                    merged.addAll(candidates)
+                    val existing = suggestions.map { it.commitValue.lowercase(Locale.getDefault()) }.toSet()
+                    val merged = suggestions.toMutableList()
+                    for (c in candidates) {
+                        if (merged.size >= 3) break
+                        if (c.lowercase(Locale.getDefault()) !in existing) {
+                            merged.add(SuggestionItem(c, c))
+                        }
+                    }
                     suggestions = merged.take(3)
                     refreshTopStrip()
                 }
@@ -149,14 +170,30 @@ class RiburomImeService : InputMethodService() {
         "Символы" to listOf(
             "❤️","🧡","💛","💚","💙","🩵","💜","🖤","🤍","💔","❤️‍🔥","💕","💖","💘","💯","💢",
             "💥","💫","💬","💭","💤","✅","❌","⚠️","➕","➖","‼️","⁉️","❓","❗","🔴","🟢","🔵"
-        )
+        ),
+        "Каомодзи" to KeyMaps.kaomoji
     )
+
+    // MultiTouchKeyGrid.HostCallbacks
+    override fun currentPalette(): GboardPalette = palette
+    override fun popupController(): KeyPopupController = popups
+    override fun isKeyPreviewEnabled(): Boolean = prefs.getBoolean("key_preview", true)
+    override fun longPressDelayMs(): Long = prefs.getInt("long_press_ms", 280).toLong().coerceIn(160L, 600L)
+    override fun performKeyFeedback(heavy: Boolean) {
+        vibrate(if (heavy) 14L else 8L)
+        if (prefs.getBoolean("sound_on_keypress", false)) {
+            try { audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, 0.35f) } catch (_: Exception) {}
+        }
+    }
 
     override fun onCreateInputView(): View = buildKeyboard()
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
         language = prefs.getString("last_lang", "ru") ?: "ru"
+        translateSrc = prefs.getString("tr_src", "auto") ?: "auto"
+        translateDst = prefs.getString("tr_dst", if (language == "ru") "en" else "ru") ?: "en"
+
         val type = info?.inputType ?: InputType.TYPE_CLASS_TEXT
         val inputClass = type and InputType.TYPE_MASK_CLASS
         val variation = type and InputType.TYPE_MASK_VARIATION
@@ -181,10 +218,13 @@ class RiburomImeService : InputMethodService() {
 
         suggestions = emptyList()
         requestedWord = ""
+        lastCommittedWord = ""
         lastDeletedSwipeText = null
         forceToolbar = false
         textSelectMode = false
+        if (secureField) translateBarOpen = false
         handler.removeCallbacks(suggestionRequest)
+        handler.removeCallbacks(liveTranslateTask)
         if (!secureField && !numericField) openSpellChecker() else closeSpellChecker()
     }
 
@@ -200,6 +240,7 @@ class RiburomImeService : InputMethodService() {
         popups.dismissAll()
         removeClipboardObserver()
         handler.removeCallbacks(suggestionRequest)
+        handler.removeCallbacks(liveTranslateTask)
         super.onFinishInputView(finishingInput)
     }
 
@@ -226,8 +267,7 @@ class RiburomImeService : InputMethodService() {
                 @Suppress("DEPRECATION")
                 imeWindow.decorView.systemUiVisibility = flags
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     private fun openSpellChecker() {
@@ -246,6 +286,12 @@ class RiburomImeService : InputMethodService() {
         spellSession = null
     }
 
+    private fun currentRawToken(): String {
+        if (secureField || numericField) return ""
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
+        return before.takeLastWhile { !it.isWhitespace() }
+    }
+
     private fun currentWord(): String {
         if (secureField || numericField) return ""
         val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
@@ -254,18 +300,56 @@ class RiburomImeService : InputMethodService() {
 
     private fun scheduleSuggestions() {
         if (secureField || numericField || panel != Panel.LETTERS) return
+        val rawToken = currentRawToken()
         val word = currentWord()
-        if (word.isEmpty()) {
-            suggestions = emptyList()
+        lastDeletedSwipeText = null
+
+        // 1) Inline math check (e.g. 25*4 -> = 100)
+        val mathAns = SmartAssist.evalInlineMath(rawToken)
+        if (mathAns != null) {
             forceToolbar = false
+            suggestions = listOf(SuggestionItem("= $mathAns", mathAns, replaceToken = true, appendSpace = false, isMath = true))
             refreshTopStrip()
             return
         }
+
+        if (word.isEmpty()) {
+            if (prefs.getBoolean("next_word_predict", true) && lastCommittedWord.isNotBlank()) {
+                val next = SmartAssist.nextWordSuggestions(lastCommittedWord, language, prefs)
+                suggestions = next.map { SuggestionItem(it, it, replaceToken = false, appendSpace = true) }
+            } else {
+                suggestions = emptyList()
+            }
+            refreshTopStrip()
+            return
+        }
+
         forceToolbar = false
-        lastDeletedSwipeText = null
-        suggestions = KeyMaps.suggest(word, language, prefs)
+        val list = mutableListOf<SuggestionItem>()
+
+        // 2) Text snippet match
+        SmartAssist.matchSnippet(word, prefs)?.let { expanded ->
+            list.add(SuggestionItem(expanded, expanded, replaceToken = true, appendSpace = true))
+        }
+
+        // 3) Emoji suggestion for typed word
+        SmartAssist.emojiForWord(word, prefs)?.let { emo ->
+            list.add(SuggestionItem(emo, emo, replaceToken = false, appendSpace = true))
+        }
+
+        // 4) Offline dictionary + user words + 1-edit typo fix
+        val dict = KeyMaps.suggest(word, language, prefs)
+        for (w in dict) {
+            if (list.size >= 3) break
+            if (list.none { it.commitValue.equals(w, ignoreCase = true) }) {
+                list.add(SuggestionItem(w, w))
+            }
+        }
+
+        suggestions = list.take(3)
         refreshTopStrip()
-        if (word.length >= 2 && spellSession != null) {
+
+        if (word.length >= 2 && spellSession != null && suggestions.size < 3) {
             requestedWord = word
             handler.removeCallbacks(suggestionRequest)
             handler.postDelayed(suggestionRequest, 110L)
@@ -275,10 +359,7 @@ class RiburomImeService : InputMethodService() {
     private fun requestSystemSuggestions() {
         val word = requestedWord
         if (word.length < 2 || secureField) return
-        try {
-            spellSession?.getSuggestions(TextInfo(word), 3)
-        } catch (_: Exception) {
-        }
+        try { spellSession?.getSuggestions(TextInfo(word), 3) } catch (_: Exception) {}
     }
 
     private fun refreshTopStrip() {
@@ -290,7 +371,8 @@ class RiburomImeService : InputMethodService() {
         val clipValid = !secureField && !numericField && panel == Panel.LETTERS &&
             !recentClipChip.isNullOrBlank() && (now - recentClipTime < 90_000L)
         val hasUndo = !lastDeletedSwipeText.isNullOrEmpty() && panel == Panel.LETTERS
-        val hasSuggestions = suggestions.isNotEmpty() && panel == Panel.LETTERS && !secureField && !numericField
+        val hasSuggestions = suggestions.isNotEmpty() && panel == Panel.LETTERS && !secureField && !numericField &&
+            prefs.getBoolean("show_suggestions", true)
 
         val showSuggestions = !forceToolbar && (hasUndo || hasSuggestions)
         toolbar.visibility = if (showSuggestions) View.GONE else View.VISIBLE
@@ -299,54 +381,69 @@ class RiburomImeService : InputMethodService() {
         if (clipChip != null) {
             if (clipValid && !showSuggestions) {
                 clipChip.visibility = View.VISIBLE
-                clipChip.text = recentClipChip!!.replace("\n", " ").take(26)
+                clipChip.text = recentClipChip!!.replace("\n", " ").take(24)
             } else {
                 clipChip.visibility = View.GONE
             }
         }
 
         if (showSuggestions) {
-            val items = if (hasUndo) listOf("↩ " + lastDeletedSwipeText!!.trim().take(18)) else suggestions
+            val items = if (hasUndo) {
+                listOf(SuggestionItem("↩ " + lastDeletedSwipeText!!.trim().take(18), lastDeletedSwipeText!!, isUndo = true))
+            } else suggestions
+
             val ordered = when (items.size) {
-                1 -> listOf("", items[0], "")
-                2 -> listOf(items[1], items[0], "")
+                1 -> listOf(null, items[0], null)
+                2 -> listOf(items[1], items[0], null)
                 else -> listOf(items[1], items[0], items[2])
             }
             suggestionViews.forEachIndexed { i, tv ->
-                val textVal = ordered.getOrNull(i).orEmpty()
-                tv.text = textVal
-                tv.typeface = if (i == 1) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.create("sans-serif", Typeface.NORMAL)
-                tv.setTextColor(if (i == 1) palette.keyText else palette.hintText)
-                tv.visibility = if (textVal.isBlank()) View.INVISIBLE else View.VISIBLE
-                tv.tag = if (hasUndo && i == 1) "__UNDO__" else textVal
+                val item = ordered.getOrNull(i)
+                if (item == null) {
+                    tv.text = ""
+                    tv.tag = null
+                    tv.visibility = View.INVISIBLE
+                } else {
+                    tv.text = item.display
+                    tv.tag = item
+                    tv.typeface = if (i == 1) Typeface.create("sans-serif-medium", Typeface.BOLD) else Typeface.create("sans-serif", Typeface.NORMAL)
+                    tv.setTextColor(if (item.isMath) palette.actionKeyBg else if (i == 1) palette.keyText else palette.hintText)
+                    tv.visibility = View.VISIBLE
+                }
             }
         }
     }
 
-    private fun applySuggestion(tagVal: String) {
-        if (tagVal == "__UNDO__") {
-            val restore = lastDeletedSwipeText ?: return
-            currentInputConnection?.commitText(restore, 1)
+    private fun applySuggestion(item: SuggestionItem) {
+        val conn = currentInputConnection ?: return
+        if (item.isUndo) {
+            conn.commitText(item.commitValue, 1)
             lastDeletedSwipeText = null
             refreshTopStrip()
             return
         }
-        val word = currentWord()
-        if (tagVal.isBlank()) return
-        if (word.isNotBlank()) {
-            currentInputConnection?.deleteSurroundingText(word.length, 0)
+        if (item.replaceToken) {
+            val token = if (item.isMath) currentRawToken() else currentWord()
+            if (token.isNotBlank()) conn.deleteSurroundingText(token.length, 0)
+        } else if (item.display.length <= 2 && !item.display[0].isLetterOrDigit()) {
+            // Emoji suggestion after word: add space before emoji if needed
+            val before = conn.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+            if (before.isNotEmpty() && !before[0].isWhitespace()) conn.commitText(" ", 1)
         }
-        currentInputConnection?.commitText(tagVal + " ", 1)
-        KeyMaps.learnWord(tagVal, language, prefs)
+        val textOut = if (item.appendSpace) item.commitValue + " " else item.commitValue
+        conn.commitText(textOut, 1)
+        if (item.commitValue.all { it.isLetter() || it == '-' }) {
+            if (lastCommittedWord.isNotBlank()) SmartAssist.learnBigram(lastCommittedWord, item.commitValue, language, prefs)
+            KeyMaps.learnWord(item.commitValue, language, prefs)
+            lastCommittedWord = item.commitValue
+        }
         suggestions = emptyList()
-        refreshTopStrip()
+        scheduleSuggestions()
+        scheduleLiveTranslateIfOpen()
     }
 
     private fun updateClipboardObserver() {
-        if (secureField) {
-            removeClipboardObserver()
-            return
-        }
+        if (secureField) { removeClipboardObserver(); return }
         if (clipboardListener != null) return
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -359,8 +456,7 @@ class RiburomImeService : InputMethodService() {
                 recentClipChip = value
                 recentClipTime = System.currentTimeMillis()
                 handler.post { refreshTopStrip() }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) {}
         }
         clipboardManager?.addPrimaryClipChangedListener(clipboardListener!!)
     }
@@ -383,20 +479,20 @@ class RiburomImeService : InputMethodService() {
 
     private fun addClipboardItem(value: String) {
         val pinned = readJsonList("clipboard_pinned")
-        val history = (listOf(value) + readJsonList("clipboard_history").filterNot { it == value || it in pinned }).take(30)
+        val history = (listOf(value) + readJsonList("clipboard_history").filterNot { it == value || it in pinned }).take(35)
         writeJsonList("clipboard_history", history)
     }
 
     private fun clipboardHistory(): List<String> {
         val pinned = readJsonList("clipboard_pinned")
         val history = readJsonList("clipboard_history").filterNot { it in pinned }
-        return (pinned + history).distinct().take(35)
+        return (pinned + history).distinct().take(40)
     }
 
     private fun togglePinnedClip(value: String) {
         val pinned = readJsonList("clipboard_pinned").toMutableList()
         if (value in pinned) pinned.remove(value) else pinned.add(0, value)
-        writeJsonList("clipboard_pinned", pinned.take(8))
+        writeJsonList("clipboard_pinned", pinned.take(10))
         rebuildKeyboard()
     }
 
@@ -427,6 +523,8 @@ class RiburomImeService : InputMethodService() {
         topToolbarRow = null
         topSuggestionRow = null
         clipChipView = null
+        translateStatusTv = null
+        translateApplyBtn = null
 
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -438,12 +536,15 @@ class RiburomImeService : InputMethodService() {
         val board = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(3), dp(2), dp(3), dp(6))
+            setPadding(dp(2), dp(2), dp(2), dp(6))
             setBackgroundColor(palette.boardBg)
             clipChildren = false
             clipToPadding = false
         }
 
+        if (translateBarOpen && !secureField && !numericField) {
+            board.addView(buildTranslateBar(), LinearLayout.LayoutParams(-1, -2))
+        }
         board.addView(buildTopStrip(), LinearLayout.LayoutParams(-1, dp(42)))
 
         when {
@@ -471,7 +572,174 @@ class RiburomImeService : InputMethodService() {
             }
         }
         refreshTopStrip()
+        if (translateBarOpen) scheduleLiveTranslateIfOpen()
         return outer
+    }
+
+    private fun buildTranslateBar(): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setBackgroundColor(palette.stripBg)
+        }
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        fun pill(text: String, accent: Boolean = false, onClick: () -> Unit) = TextView(this).apply {
+            this.text = text
+            textSize = 12.5f
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setTextColor(if (accent) palette.actionKeyIcon else palette.keyText)
+            background = GboardTheme.keyDrawable(
+                if (accent) palette.actionKeyBg else palette.keyBg,
+                0,
+                palette.ripple,
+                dp(14).toFloat(),
+                0,
+                true
+            )
+            setOnClickListener { performKeyFeedback(false); onClick() }
+        }
+
+        val srcLang = TranslatorEngine.findByCode(translateSrc)
+        val dstLang = TranslatorEngine.findByCode(translateDst)
+
+        controls.addView(pill(srcLang.name) {
+            val list = TranslatorEngine.languages
+            val nextIdx = (list.indexOfFirst { it.code == translateSrc } + 1) % list.size
+            translateSrc = list[nextIdx].code
+            prefs.edit().putString("tr_src", translateSrc).apply()
+            rebuildKeyboard()
+        }, LinearLayout.LayoutParams(0, dp(30), 1f))
+
+        controls.addView(pill("⇄") {
+            if (translateSrc == "auto") {
+                translateDst = if (translateDst == "ru") "en" else "ru"
+            } else {
+                val tmp = translateSrc
+                translateSrc = translateDst
+                translateDst = tmp
+            }
+            prefs.edit().putString("tr_src", translateSrc).putString("tr_dst", translateDst).apply()
+            rebuildKeyboard()
+        }, LinearLayout.LayoutParams(dp(40), dp(30)).apply { setMargins(dp(4), 0, dp(4), 0) })
+
+        controls.addView(pill(dstLang.name) {
+            val list = TranslatorEngine.targetLanguages
+            val nextIdx = (list.indexOfFirst { it.code == translateDst } + 1) % list.size
+            translateDst = list[nextIdx].code
+            prefs.edit().putString("tr_dst", translateDst).apply()
+            rebuildKeyboard()
+        }, LinearLayout.LayoutParams(0, dp(30), 1f))
+
+        controls.addView(pill("✕") {
+            translateBarOpen = false
+            rebuildKeyboard()
+        }, LinearLayout.LayoutParams(dp(34), dp(30)).apply { leftMargin = dp(4) })
+
+        wrap.addView(controls, LinearLayout.LayoutParams(-1, -2))
+
+        val previewRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+        val statusTv = TextView(this).apply {
+            text = if (lastTranslatePreview.isNotBlank()) lastTranslatePreview else "Пиши текст — Google переведёт автоматически"
+            textSize = 13f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setTextColor(if (lastTranslatePreview.isNotBlank()) palette.keyText else palette.hintText)
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            background = GboardTheme.keyDrawable(palette.keyBg, 0, palette.ripple, dp(10).toFloat(), 0, true)
+            setOnClickListener { runLiveTranslate(applyImmediately = true) }
+        }
+        translateStatusTv = statusTv
+        previewRow.addView(statusTv, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val applyBtn = pill("Заменить", accent = true) {
+            if (lastTranslatePreview.isNotBlank()) {
+                replaceWithTranslation(lastTranslateSource, lastTranslatePreview)
+            } else {
+                runLiveTranslate(applyImmediately = true)
+            }
+        }
+        translateApplyBtn = applyBtn
+        previewRow.addView(applyBtn, LinearLayout.LayoutParams(-2, dp(32)).apply { leftMargin = dp(6) })
+        wrap.addView(previewRow, LinearLayout.LayoutParams(-1, -2))
+        return wrap
+    }
+
+    private fun scheduleLiveTranslateIfOpen() {
+        if (!translateBarOpen || secureField || numericField) return
+        handler.removeCallbacks(liveTranslateTask)
+        handler.postDelayed(liveTranslateTask, 420L)
+    }
+
+    private fun currentTextForTranslation(): Pair<String, Boolean> {
+        val conn = currentInputConnection ?: return "" to false
+        val selected = conn.getSelectedText(0)?.toString().orEmpty()
+        if (selected.isNotBlank()) return selected to true
+        val before = conn.getTextBeforeCursor(500, 0)?.toString().orEmpty()
+        val line = before.substringAfterLast('\n').trimEnd()
+        return line to false
+    }
+
+    private fun runLiveTranslate(applyImmediately: Boolean) {
+        val (source, wasSelected) = currentTextForTranslation()
+        if (source.isBlank()) {
+            lastTranslatePreview = ""
+            lastTranslateSource = ""
+            translateStatusTv?.text = "Пиши текст — Google переведёт автоматически"
+            translateStatusTv?.setTextColor(palette.hintText)
+            if (applyImmediately) Toast.makeText(this, "Напиши или выдели текст", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val seq = translateSeq.incrementAndGet()
+        translateStatusTv?.text = "Перевод Google…"
+        translateStatusTv?.setTextColor(palette.hintText)
+        val sl = translateSrc
+        val tl = translateDst
+
+        Thread {
+            val res = TranslatorEngine.translate(source, sl, tl)
+            handler.post {
+                if (seq != translateSeq.get()) return@post
+                if (!res.text.isNullOrBlank()) {
+                    lastTranslateSource = source
+                    lastTranslatePreview = res.text
+                    translateStatusTv?.text = res.text
+                    translateStatusTv?.setTextColor(palette.keyText)
+                    if (applyImmediately) {
+                        replaceWithTranslation(source, res.text, wasSelected)
+                    }
+                } else {
+                    translateStatusTv?.text = res.error ?: "Ошибка сети"
+                    translateStatusTv?.setTextColor(palette.hintText)
+                }
+            }
+        }.start()
+    }
+
+    private fun replaceWithTranslation(source: String, translated: String, forceSelected: Boolean = false) {
+        val conn = currentInputConnection ?: return
+        val selected = conn.getSelectedText(0)?.toString().orEmpty()
+        if (forceSelected || selected.isNotBlank()) {
+            conn.commitText(translated, 1)
+        } else if (source.isNotEmpty()) {
+            conn.deleteSurroundingText(source.length, 0)
+            conn.commitText(translated, 1)
+        } else {
+            conn.commitText(translated, 1)
+        }
+        lastTranslatePreview = ""
+        lastTranslateSource = ""
+        translateStatusTv?.text = "Готово ✓"
+        performKeyFeedback(false)
     }
 
     private fun buildOneHandedSidePanel(): View {
@@ -498,7 +766,7 @@ class RiburomImeService : InputMethodService() {
             contentDescription = desc
             setTextColor(palette.toolbarIcon)
             background = GboardTheme.keyDrawable(palette.funcKeyBg, 0, palette.ripple, dp(22).toFloat(), 0, true)
-            setOnClickListener { vibrate(); onClick() }
+            setOnClickListener { performKeyFeedback(false); onClick() }
         }
     }
 
@@ -528,7 +796,14 @@ class RiburomImeService : InputMethodService() {
             panel = if (panel == Panel.TEXT_EDIT) Panel.LETTERS else Panel.TEXT_EDIT
             rebuildKeyboard()
         }, toolbarItemParams())
-        toolbar.addView(toolbarIcon(R.drawable.ic_translate, "Переводчик", false) { translate() }, toolbarItemParams())
+        toolbar.addView(toolbarIcon(R.drawable.ic_translate, "Google Переводчик", translateBarOpen) {
+            if (secureField) {
+                Toast.makeText(this, "Переводчик отключён в паролях", Toast.LENGTH_SHORT).show()
+            } else {
+                translateBarOpen = !translateBarOpen
+                rebuildKeyboard()
+            }
+        }, toolbarItemParams())
         toolbar.addView(toolbarIcon(R.drawable.ic_one_handed, "Одной рукой", oneHanded != OneHanded.OFF) {
             oneHanded = if (oneHanded == OneHanded.OFF) OneHanded.RIGHT else OneHanded.OFF
             rebuildKeyboard()
@@ -546,16 +821,14 @@ class RiburomImeService : InputMethodService() {
             visibility = View.GONE
             setOnClickListener {
                 val textToPaste = recentClipChip ?: return@setOnClickListener
-                vibrate()
+                performKeyFeedback(false)
                 currentInputConnection?.commitText(textToPaste, 1)
                 recentClipChip = null
                 refreshTopStrip()
             }
         }
         clipChipView = clipChip
-        toolbar.addView(clipChip, LinearLayout.LayoutParams(-2, dp(30)).apply {
-            setMargins(dp(4), 0, dp(4), 0)
-        })
+        toolbar.addView(clipChip, LinearLayout.LayoutParams(-2, dp(30)).apply { setMargins(dp(4), 0, dp(4), 0) })
 
         val sugRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -569,7 +842,7 @@ class RiburomImeService : InputMethodService() {
             setTextColor(palette.toolbarIcon)
             background = GboardTheme.keyDrawable(0, 0, palette.ripple, dp(18).toFloat(), 0, false)
             setOnClickListener {
-                vibrate()
+                performKeyFeedback(false)
                 forceToolbar = true
                 refreshTopStrip()
             }
@@ -588,11 +861,9 @@ class RiburomImeService : InputMethodService() {
                 includeFontPadding = false
                 background = GboardTheme.keyDrawable(0, 0, palette.ripple, dp(8).toFloat(), 0, false)
                 setOnClickListener {
-                    val value = (tag as? String).orEmpty()
-                    if (value.isNotBlank()) {
-                        vibrate()
-                        applySuggestion(value)
-                    }
+                    val item = tag as? SuggestionItem ?: return@setOnClickListener
+                    performKeyFeedback(false)
+                    applySuggestion(item)
                 }
             }
             suggestionViews.add(tv)
@@ -621,10 +892,7 @@ class RiburomImeService : InputMethodService() {
                 0,
                 active
             )
-            setOnClickListener {
-                vibrate()
-                action()
-            }
+            setOnClickListener { performKeyFeedback(false); action() }
         }
     }
 
@@ -632,87 +900,113 @@ class RiburomImeService : InputMethodService() {
         setMargins(dp(2), dp(2), dp(2), dp(2))
     }
 
+    private fun createKeyGrid(): MultiTouchKeyGrid = MultiTouchKeyGrid(this).apply { host = this@RiburomImeService }
+
     private fun buildLetters(root: LinearLayout) {
+        val grid = createKeyGrid()
         if (prefs.getBoolean("number_row", false)) {
-            addKeyRow(root, "1234567890".map { ch ->
-                makeActionOrFuncKey(ch.toString(), KeyTone.LETTER, 1f, 18f) { commit(ch.toString()) }
-            }, heightDp = (keyHeight() * 0.78f).toInt())
+            val numH = (keyHeight() * 0.78f).toInt()
+            val numRow = row()
+            "1234567890".forEach { ch ->
+                val s = ch.toString()
+                val v = makeSimpleKeyView(s, KeyTone.LETTER, 18f)
+                grid.registerTarget(MultiTouchKeyGrid.KeyTarget(v, MultiTouchKeyGrid.KeyKind.LETTER, previewLabel = { s }, onTap = { commit(s) }))
+                numRow.addView(v, keyParams(1f, numH))
+            }
+            grid.addView(numRow, rowParams(numH))
         }
 
         val r1 = if (language == "ru") KeyMaps.ruRow1 else KeyMaps.enRow1
         val r2 = if (language == "ru") KeyMaps.ruRow2 else KeyMaps.enRow2
         val r3 = if (language == "ru") KeyMaps.ruRow3 else KeyMaps.enRow3
 
-        addKeyRow(root, r1.map { makeLetterKey(it) })
+        val line1 = row()
+        r1.forEach { line1.addView(makeLetterKey(grid, it), keyParams(1f)) }
+        grid.addView(line1, rowParams())
 
-        if (language == "ru") {
-            addKeyRow(root, r2.map { makeLetterKey(it) })
-        } else {
-            val line2 = row()
-            addSpacer(line2, 0.5f)
-            r2.forEach { line2.addView(makeLetterKey(it), keyParams(1f)) }
-            addSpacer(line2, 0.5f)
-            root.addView(line2, rowParams())
-        }
+        val line2 = row()
+        if (language != "ru") addSpacer(line2, 0.5f)
+        r2.forEach { line2.addView(makeLetterKey(grid, it), keyParams(1f)) }
+        if (language != "ru") addSpacer(line2, 0.5f)
+        grid.addView(line2, rowParams())
 
-        val row3 = row()
-        val shiftW = if (language == "ru") 1.25f else 1.5f
-        val backW = if (language == "ru") 1.25f else 1.5f
-        row3.addView(makeShiftKey(shiftW), keyParams(shiftW))
-        r3.forEach { row3.addView(makeLetterKey(it), keyParams(1f)) }
-        row3.addView(makeBackspaceKey(backW), keyParams(backW))
-        root.addView(row3, rowParams())
+        val line3 = row()
+        val sideW = if (language == "ru") 1.25f else 1.5f
+        line3.addView(makeShiftKey(grid), keyParams(sideW))
+        r3.forEach { line3.addView(makeLetterKey(grid, it), keyParams(1f)) }
+        line3.addView(makeBackspaceKey(grid), keyParams(sideW))
+        grid.addView(line3, rowParams())
 
-        buildBottomRow(root, "?123") {
+        buildBottomRow(grid, "?123") {
             panel = Panel.SYMBOLS
             symbolsPage = 1
             rebuildKeyboard()
         }
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun buildBottomRow(root: LinearLayout, modeLabel: String, onModeTap: () -> Unit) {
+    private fun buildBottomRow(grid: MultiTouchKeyGrid, modeLabel: String, onModeTap: () -> Unit) {
         val line = row()
-        line.addView(makeActionOrFuncKey(modeLabel, KeyTone.FUNCTION, 1.45f, 14f, isPill = true) { onModeTap() }, keyParams(1.45f))
-        line.addView(makeSpecSymbolKey(",", KeyMaps.commaAlts, 0.9f, KeyTone.FUNCTION), keyParams(0.9f))
-        line.addView(makeGlobeKey(0.95f), keyParams(0.95f))
-        line.addView(makeSpacebar(4.3f), keyParams(4.3f))
-        line.addView(makeSpecSymbolKey(".", KeyMaps.periodAlts, 0.9f, KeyTone.FUNCTION) {
+        val modeView = makeSimpleKeyView(modeLabel, KeyTone.FUNCTION, 14f, isPill = true)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(modeView, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = onModeTap))
+        line.addView(modeView, keyParams(1.45f))
+
+        line.addView(makeSpecSymbolKey(grid, ",", KeyMaps.commaAlts, KeyTone.FUNCTION), keyParams(0.9f))
+        line.addView(makeGlobeKey(grid), keyParams(0.95f))
+        line.addView(makeSpacebar(grid), keyParams(4.3f))
+        line.addView(makeSpecSymbolKey(grid, ".", KeyMaps.periodAlts, KeyTone.FUNCTION) {
             commit(".")
             if (prefs.getBoolean("auto_caps", true)) {
                 capsState = 1
                 updateLetterLabels()
             }
         }, keyParams(0.9f))
-        line.addView(makeEnterKey(1.5f), keyParams(1.5f))
-        root.addView(line, rowParams())
+        line.addView(makeEnterKey(grid), keyParams(1.5f))
+        grid.addView(line, rowParams())
     }
 
     private fun buildSymbols(root: LinearLayout) {
+        val grid = createKeyGrid()
         val r1 = if (symbolsPage == 1) KeyMaps.sym1Row1 else KeyMaps.sym2Row1
         val r2 = if (symbolsPage == 1) KeyMaps.sym1Row2 else KeyMaps.sym2Row2
         val r3 = if (symbolsPage == 1) KeyMaps.sym1Row3 else KeyMaps.sym2Row3
 
-        addKeyRow(root, r1.map { s -> makeActionOrFuncKey(s, KeyTone.LETTER, 1f, 20f) { commit(s) } })
-        addKeyRow(root, r2.map { s -> makeActionOrFuncKey(s, KeyTone.LETTER, 1f, 20f) { commit(s) } })
+        fun addSymRow(list: List<String>) {
+            val line = row()
+            list.forEach { s ->
+                val v = makeSimpleKeyView(s, KeyTone.LETTER, 20f)
+                grid.registerTarget(MultiTouchKeyGrid.KeyTarget(v, MultiTouchKeyGrid.KeyKind.SYMBOL, previewLabel = { s }, onTap = { commit(s) }))
+                line.addView(v, keyParams(1f))
+            }
+            grid.addView(line, rowParams())
+        }
+        addSymRow(r1)
+        addSymRow(r2)
 
         val third = row()
-        third.addView(makeActionOrFuncKey(if (symbolsPage == 1) "=\\<" else "?123", KeyTone.FUNCTION, 1.45f, 14f) {
+        val pageBtn = makeSimpleKeyView(if (symbolsPage == 1) "=\\<" else "?123", KeyTone.FUNCTION, 14f)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(pageBtn, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = {
             symbolsPage = if (symbolsPage == 1) 2 else 1
             rebuildKeyboard()
-        }, keyParams(1.45f))
+        }))
+        third.addView(pageBtn, keyParams(1.45f))
         r3.forEach { s ->
-            third.addView(makeActionOrFuncKey(s, KeyTone.LETTER, 1f, 20f) { commit(s) }, keyParams(1f))
+            val v = makeSimpleKeyView(s, KeyTone.LETTER, 20f)
+            grid.registerTarget(MultiTouchKeyGrid.KeyTarget(v, MultiTouchKeyGrid.KeyKind.SYMBOL, previewLabel = { s }, onTap = { commit(s) }))
+            third.addView(v, keyParams(1f))
         }
-        third.addView(makeBackspaceKey(1.45f), keyParams(1.45f))
-        root.addView(third, rowParams())
+        third.addView(makeBackspaceKey(grid), keyParams(1.45f))
+        grid.addView(third, rowParams())
 
-        buildBottomRow(root, "АБВ") {
+        buildBottomRow(grid, "АБВ") {
             panel = Panel.LETTERS
             rebuildKeyboard()
         }
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun buildNumberPad(root: LinearLayout) {
+        val grid = createKeyGrid()
         val rows = listOf(
             listOf("1", "2", "3", "-"),
             listOf("4", "5", "6", "+"),
@@ -721,17 +1015,23 @@ class RiburomImeService : InputMethodService() {
         rows.forEach { list ->
             val line = row()
             list.forEachIndexed { idx, v ->
-                val tone = if (idx == 3) KeyTone.FUNCTION else KeyTone.LETTER
-                line.addView(makeActionOrFuncKey(v, tone, 1f, 22f) { commit(v) }, keyParams(1f))
+                val view = makeSimpleKeyView(v, if (idx == 3) KeyTone.FUNCTION else KeyTone.LETTER, 22f)
+                grid.registerTarget(MultiTouchKeyGrid.KeyTarget(view, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { commit(v) }))
+                line.addView(view, keyParams(1f))
             }
-            root.addView(line, rowParams())
+            grid.addView(line, rowParams())
         }
         val bottom = row()
-        bottom.addView(makeActionOrFuncKey(",", KeyTone.FUNCTION, 1f, 22f) { commit(",") }, keyParams(1f))
-        bottom.addView(makeActionOrFuncKey("0", KeyTone.LETTER, 1f, 22f) { commit("0") }, keyParams(1f))
-        bottom.addView(makeBackspaceKey(1f), keyParams(1f))
-        bottom.addView(makeEnterKey(1f), keyParams(1f))
-        root.addView(bottom, rowParams())
+        val commaV = makeSimpleKeyView(",", KeyTone.FUNCTION, 22f)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(commaV, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { commit(",") }))
+        val zeroV = makeSimpleKeyView("0", KeyTone.LETTER, 22f)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(zeroV, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { commit("0") }))
+        bottom.addView(commaV, keyParams(1f))
+        bottom.addView(zeroV, keyParams(1f))
+        bottom.addView(makeBackspaceKey(grid), keyParams(1f))
+        bottom.addView(makeEnterKey(grid), keyParams(1f))
+        grid.addView(bottom, rowParams())
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun buildTextEditPanel(root: LinearLayout) {
@@ -746,7 +1046,7 @@ class RiburomImeService : InputMethodService() {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(tc)
                 background = GboardTheme.keyDrawable(bg, palette.keyShadow, palette.ripple, dp(8).toFloat(), dp(1), true)
-                setOnClickListener { vibrate(); onTap() }
+                setOnClickListener { performKeyFeedback(false); onTap() }
             }
         }
 
@@ -771,18 +1071,22 @@ class RiburomImeService : InputMethodService() {
         r3.addView(editBtn("Вырезать") { currentInputConnection?.performContextMenuAction(android.R.id.cut) }, keyParams(1.1f))
         r3.addView(editBtn("▼") { sendNavKey(KeyEvent.KEYCODE_DPAD_DOWN) }, keyParams(1.1f))
         r3.addView(editBtn("Вставить") { currentInputConnection?.performContextMenuAction(android.R.id.paste) }, keyParams(1.1f))
-        r3.addView(makeBackspaceKey(1f), keyParams(1f))
+        r3.addView(editBtn("⌫") { deleteOne() }, keyParams(1f))
         root.addView(r3, rowParams(h))
 
+        val grid = createKeyGrid()
         val r4 = row()
-        r4.addView(makeActionOrFuncKey("АБВ", KeyTone.FUNCTION, 1.4f, 14f, isPill = true) {
+        val abc = makeSimpleKeyView("АБВ", KeyTone.FUNCTION, 14f, isPill = true)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(abc, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = {
             panel = Panel.LETTERS
             textSelectMode = false
             rebuildKeyboard()
-        }, keyParams(1.4f))
-        r4.addView(makeSpacebar(3.6f), keyParams(3.6f))
-        r4.addView(makeEnterKey(1.5f), keyParams(1.5f))
-        root.addView(r4, rowParams(h))
+        }))
+        r4.addView(abc, keyParams(1.4f))
+        r4.addView(makeSpacebar(grid), keyParams(3.6f))
+        r4.addView(makeEnterKey(grid), keyParams(1.5f))
+        grid.addView(r4, rowParams(h))
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun sendNavKey(keyCode: Int) {
@@ -812,21 +1116,18 @@ class RiburomImeService : InputMethodService() {
                     0,
                     active
                 )
-                setOnClickListener {
-                    vibrate()
-                    emojiCategory = idx
-                    rebuildKeyboard()
-                }
+                setOnClickListener { performKeyFeedback(false); emojiCategory = idx; rebuildKeyboard() }
             }
             tabs.addView(tab, LinearLayout.LayoutParams(-2, dp(30)).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
         }
         tabsScroll.addView(tabs)
         root.addView(tabsScroll, LinearLayout.LayoutParams(-1, dp(36)))
 
+        val isKaomoji = emojiCategory == emojiCategories.lastIndex
         val emojis = if (emojiCategory == 0) readJsonList("emoji_recent") else emojiCategories[emojiCategory].second
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (emojis.isEmpty()) {
-            grid.addView(TextView(this).apply {
+            content.addView(TextView(this).apply {
                 text = "Здесь появятся недавние эмодзи"
                 textSize = 13f
                 gravity = Gravity.CENTER
@@ -834,37 +1135,49 @@ class RiburomImeService : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(-1, dp(120))
             })
         } else {
-            emojis.chunked(8).forEach { group ->
+            val cols = if (isKaomoji) 3 else 8
+            emojis.chunked(cols).forEach { group ->
                 val line = row()
-                group.forEach { emoji ->
+                group.forEach { item ->
                     val tv = TextView(this).apply {
-                        text = emoji
-                        textSize = 24f
+                        text = item
+                        textSize = if (isKaomoji) 14f else 24f
                         gravity = Gravity.CENTER
-                        background = GboardTheme.keyDrawable(0, 0, palette.ripple, dp(8).toFloat(), 0, false)
+                        setTextColor(palette.keyText)
+                        background = GboardTheme.keyDrawable(
+                            if (isKaomoji) palette.keyBg else Color.TRANSPARENT,
+                            0,
+                            palette.ripple,
+                            dp(10).toFloat(),
+                            0,
+                            isKaomoji
+                        )
                         setOnClickListener {
-                            vibrate()
-                            currentInputConnection?.commitText(emoji, 1)
-                            addRecentEmoji(emoji)
+                            performKeyFeedback(false)
+                            currentInputConnection?.commitText(item, 1)
+                            if (!isKaomoji) addRecentEmoji(item)
                         }
                     }
-                    line.addView(tv, LinearLayout.LayoutParams(0, dp(42), 1f))
+                    line.addView(tv, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                        if (isKaomoji) setMargins(dp(3), dp(3), dp(3), dp(3))
+                    })
                 }
-                repeat(8 - group.size) { addSpacer(line, 1f) }
-                grid.addView(line, LinearLayout.LayoutParams(-1, dp(42)))
+                repeat(cols - group.size) { addSpacer(line, 1f) }
+                content.addView(line, LinearLayout.LayoutParams(-1, dp(46)))
             }
         }
         val panelH = dp(keyHeight() * 3 + 12)
-        root.addView(ScrollView(this).apply { addView(grid) }, LinearLayout.LayoutParams(-1, panelH))
+        root.addView(ScrollView(this).apply { addView(content) }, LinearLayout.LayoutParams(-1, panelH))
 
+        val grid = createKeyGrid()
         val bottom = row()
-        bottom.addView(makeActionOrFuncKey("АБВ", KeyTone.FUNCTION, 1.4f, 14f, isPill = true) {
-            panel = Panel.LETTERS
-            rebuildKeyboard()
-        }, keyParams(1.4f))
-        bottom.addView(makeSpacebar(3.8f), keyParams(3.8f))
-        bottom.addView(makeBackspaceKey(1.4f), keyParams(1.4f))
-        root.addView(bottom, rowParams())
+        val abc = makeSimpleKeyView("АБВ", KeyTone.FUNCTION, 14f, isPill = true)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(abc, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { panel = Panel.LETTERS; rebuildKeyboard() }))
+        bottom.addView(abc, keyParams(1.4f))
+        bottom.addView(makeSpacebar(grid), keyParams(3.8f))
+        bottom.addView(makeBackspaceKey(grid), keyParams(1.4f))
+        grid.addView(bottom, rowParams())
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun buildClipboardPanel(root: LinearLayout) {
@@ -894,7 +1207,7 @@ class RiburomImeService : InputMethodService() {
                     ellipsize = TextUtils.TruncateAt.END
                     setTextColor(palette.keyText)
                     setOnClickListener {
-                        vibrate()
+                        performKeyFeedback(false)
                         currentInputConnection?.commitText(value, 1)
                         panel = Panel.LETTERS
                         rebuildKeyboard()
@@ -906,7 +1219,7 @@ class RiburomImeService : InputMethodService() {
                     textSize = 18f
                     gravity = Gravity.CENTER
                     setTextColor(if (value in pinned) palette.actionKeyBg else palette.hintText)
-                    setOnClickListener { vibrate(); togglePinnedClip(value) }
+                    setOnClickListener { performKeyFeedback(false); togglePinnedClip(value) }
                 }
                 card.addView(pin, LinearLayout.LayoutParams(dp(34), dp(36)))
                 val del = TextView(this).apply {
@@ -914,7 +1227,7 @@ class RiburomImeService : InputMethodService() {
                     textSize = 20f
                     gravity = Gravity.CENTER
                     setTextColor(palette.hintText)
-                    setOnClickListener { vibrate(); deleteClipboardItem(value) }
+                    setOnClickListener { performKeyFeedback(false); deleteClipboardItem(value) }
                 }
                 card.addView(del, LinearLayout.LayoutParams(dp(30), dp(36)))
                 list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) })
@@ -924,24 +1237,21 @@ class RiburomImeService : InputMethodService() {
         val panelH = dp(keyHeight() * 3 + 38)
         root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, panelH))
 
+        val grid = createKeyGrid()
         val bottom = row()
-        bottom.addView(makeActionOrFuncKey("АБВ", KeyTone.FUNCTION, 1.4f, 14f, isPill = true) {
-            panel = Panel.LETTERS
-            rebuildKeyboard()
-        }, keyParams(1.4f))
-        bottom.addView(makeActionOrFuncKey("Очистить", KeyTone.FUNCTION, 2.2f, 13f) { clearClipboard() }, keyParams(2.2f))
-        bottom.addView(makeBackspaceKey(1.4f), keyParams(1.4f))
-        root.addView(bottom, rowParams())
+        val abc = makeSimpleKeyView("АБВ", KeyTone.FUNCTION, 14f, isPill = true)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(abc, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { panel = Panel.LETTERS; rebuildKeyboard() }))
+        val clearBtn = makeSimpleKeyView("Очистить", KeyTone.FUNCTION, 13f)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(clearBtn, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { clearClipboard() }))
+        bottom.addView(abc, keyParams(1.4f))
+        bottom.addView(clearBtn, keyParams(2.2f))
+        bottom.addView(makeBackspaceKey(grid), keyParams(1.4f))
+        grid.addView(bottom, rowParams())
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun makeLetterKey(spec: KeySpec): View {
-        val container = FrameLayout(this).apply {
-            background = keyBg(KeyTone.LETTER)
-            isClickable = true
-            isFocusable = true
-            tag = 1f
-        }
-
+    private fun makeLetterKey(grid: MultiTouchKeyGrid, spec: KeySpec): View {
+        val container = FrameLayout(this).apply { background = keyBg(KeyTone.LETTER) }
         val mainTv = TextView(this).apply {
             text = displayLetter(spec.label)
             textSize = if (language == "ru") 20.5f else 22f
@@ -965,36 +1275,31 @@ class RiburomImeService : InputMethodService() {
             container.addView(hintTv, FrameLayout.LayoutParams(-1, -1))
         }
 
-        attachGboardTouch(
-            view = container,
-            previewLabel = { displayLetter(spec.label) },
-            altsProvider = {
-                spec.alts.map { alt ->
-                    if (capsState > 0 && alt.length == 1 && alt[0].isLetter()) alt.uppercase(Locale.getDefault()) else alt
-                }
-            },
-            onTap = {
-                val out = displayLetter(spec.label)
-                commit(out)
-            },
-            onAltPicked = { alt -> commit(alt) }
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = container,
+                kind = MultiTouchKeyGrid.KeyKind.LETTER,
+                previewLabel = { displayLetter(spec.label) },
+                altsProvider = {
+                    spec.alts.map { alt ->
+                        if (capsState > 0 && alt.length == 1 && alt[0].isLetter()) alt.uppercase(Locale.getDefault()) else alt
+                    }
+                },
+                onTap = { commit(displayLetter(spec.label)) },
+                onAltPicked = { alt -> commit(alt) }
+            )
         )
         return container
     }
 
     private fun makeSpecSymbolKey(
+        grid: MultiTouchKeyGrid,
         label: String,
         alts: List<String>,
-        weight: Float,
         tone: KeyTone,
         customTap: (() -> Unit)? = null
     ): View {
-        val container = FrameLayout(this).apply {
-            background = keyBg(tone)
-            isClickable = true
-            isFocusable = true
-            tag = weight
-        }
+        val container = FrameLayout(this).apply { background = keyBg(tone) }
         val tv = TextView(this).apply {
             text = label
             textSize = 21f
@@ -1003,93 +1308,21 @@ class RiburomImeService : InputMethodService() {
             setTextColor(palette.keyText)
         }
         container.addView(tv, FrameLayout.LayoutParams(-1, -1))
-        attachGboardTouch(
-            view = container,
-            previewLabel = { label },
-            altsProvider = { alts },
-            onTap = { if (customTap != null) customTap() else commit(label) },
-            onAltPicked = { commit(it) }
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = container,
+                kind = MultiTouchKeyGrid.KeyKind.SYMBOL,
+                previewLabel = { label },
+                altsProvider = { alts },
+                onTap = { if (customTap != null) customTap() else commit(label) },
+                onAltPicked = { commit(it) }
+            )
         )
         return container
     }
 
-    private fun attachGboardTouch(
-        view: View,
-        previewLabel: () -> String,
-        altsProvider: () -> List<String>,
-        onTap: () -> Unit,
-        onAltPicked: (String) -> Unit
-    ) {
-        var down = false
-        var altOpened = false
-        var lastRawX = 0f
-        val longPressMs = prefs.getInt("long_press_ms", 300).toLong().coerceIn(180L, 600L)
-
-        val openAlt = Runnable {
-            val alts = altsProvider()
-            if (down && alts.isNotEmpty()) {
-                altOpened = true
-                vibrate(12)
-                popups.showAlternatives(view, alts, palette, lastRawX)
-            }
-        }
-
-        view.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    down = true
-                    altOpened = false
-                    lastRawX = event.rawX
-                    v.isPressed = true
-                    vibrate()
-                    if (prefs.getBoolean("key_preview", true)) {
-                        popups.showPreview(v, previewLabel(), palette)
-                    }
-                    if (altsProvider().isNotEmpty()) {
-                        handler.postDelayed(openAlt, longPressMs)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    lastRawX = event.rawX
-                    if (altOpened) {
-                        popups.updateAltDrag(event.rawX)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    down = false
-                    handler.removeCallbacks(openAlt)
-                    v.isPressed = false
-                    popups.hidePreview()
-                    if (altOpened) {
-                        val picked = popups.commitSelectedAlternative()
-                        if (!picked.isNullOrEmpty()) onAltPicked(picked)
-                    } else {
-                        val inside = event.x >= -dp(12) && event.x <= v.width + dp(12) &&
-                            event.y >= -dp(12) && event.y <= v.height + dp(12)
-                        if (inside) onTap()
-                    }
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    down = false
-                    handler.removeCallbacks(openAlt)
-                    v.isPressed = false
-                    popups.dismissAll()
-                    true
-                }
-                else -> true
-            }
-        }
-    }
-
-    private fun makeShiftKey(weight: Float): View {
-        val box = FrameLayout(this).apply {
-            isClickable = true
-            isFocusable = true
-            tag = weight
-        }
+    private fun makeShiftKey(grid: MultiTouchKeyGrid): View {
+        val box = FrameLayout(this)
         val icon = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -1098,7 +1331,35 @@ class RiburomImeService : InputMethodService() {
         shiftKeyView = box
         shiftIconView = icon
         updateShiftAppearance()
-        box.setOnClickListener { vibrate(); cycleShift() }
+
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = box,
+                kind = MultiTouchKeyGrid.KeyKind.SHIFT,
+                onShiftDown = {
+                    shiftStateBeforeHold = capsState
+                    if (capsState == 0) {
+                        capsState = 1
+                        updateLetterLabels()
+                    }
+                },
+                onShiftUp = { typedWhileHeld ->
+                    if (typedWhileHeld) {
+                        capsState = 0
+                        updateLetterLabels()
+                    } else {
+                        val now = System.currentTimeMillis()
+                        capsState = when {
+                            shiftStateBeforeHold == 0 -> 1
+                            shiftStateBeforeHold == 1 && now - lastShiftTapAt < 400L -> 2
+                            else -> 0
+                        }
+                        lastShiftTapAt = now
+                        updateLetterLabels()
+                    }
+                }
+            )
+        )
         return box
     }
 
@@ -1123,13 +1384,8 @@ class RiburomImeService : InputMethodService() {
         )
     }
 
-    private fun makeGlobeKey(weight: Float): View {
-        val box = FrameLayout(this).apply {
-            background = keyBg(KeyTone.FUNCTION)
-            isClickable = true
-            isFocusable = true
-            tag = weight
-        }
+    private fun makeGlobeKey(grid: MultiTouchKeyGrid): View {
+        val box = FrameLayout(this).apply { background = keyBg(KeyTone.FUNCTION) }
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_language)
             imageTintList = ColorStateList.valueOf(palette.keyText)
@@ -1137,19 +1393,18 @@ class RiburomImeService : InputMethodService() {
             setPadding(dp(9), dp(9), dp(9), dp(9))
         }
         box.addView(icon, FrameLayout.LayoutParams(-1, -1))
-        box.setOnClickListener {
-            vibrate()
-            switchLanguage()
-        }
-        box.setOnLongClickListener {
-            vibrate(14)
-            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
-            true
-        }
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = box,
+                kind = MultiTouchKeyGrid.KeyKind.SIMPLE,
+                onTap = { switchLanguage() },
+                onLongPress = { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() }
+            )
+        )
         return box
     }
 
-    private fun makeEnterKey(weight: Float): View {
+    private fun makeEnterKey(grid: MultiTouchKeyGrid): View {
         val action = (currentInputEditorInfo?.imeOptions ?: EditorInfo.IME_ACTION_NONE) and EditorInfo.IME_MASK_ACTION
         val iconRes = when (action) {
             EditorInfo.IME_ACTION_SEARCH -> R.drawable.ic_search
@@ -1167,9 +1422,6 @@ class RiburomImeService : InputMethodService() {
                 if (palette.keyBorders) dp(1) else 0,
                 true
             )
-            isClickable = true
-            isFocusable = true
-            tag = weight
         }
         val icon = ImageView(this).apply {
             setImageResource(iconRes)
@@ -1178,17 +1430,18 @@ class RiburomImeService : InputMethodService() {
             setPadding(dp(11), dp(11), dp(11), dp(11))
         }
         box.addView(icon, FrameLayout.LayoutParams(-1, -1))
-        box.setOnClickListener { vibrate(); performEnter() }
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = box,
+                kind = MultiTouchKeyGrid.KeyKind.SIMPLE,
+                onTap = { performEnter() }
+            )
+        )
         return box
     }
 
-    private fun makeBackspaceKey(weight: Float): View {
-        val box = FrameLayout(this).apply {
-            background = keyBg(KeyTone.FUNCTION)
-            isClickable = true
-            isFocusable = true
-            tag = weight
-        }
+    private fun makeBackspaceKey(grid: MultiTouchKeyGrid): View {
+        val box = FrameLayout(this).apply { background = keyBg(KeyTone.FUNCTION) }
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_backspace)
             imageTintList = ColorStateList.valueOf(palette.keyText)
@@ -1196,91 +1449,26 @@ class RiburomImeService : InputMethodService() {
             setPadding(dp(10), dp(10), dp(10), dp(10))
         }
         box.addView(icon, FrameLayout.LayoutParams(-1, -1))
-
-        var held = false
-        var repeated = false
-        var swipeDeleting = false
-        var downX = 0f
-        var lastStepX = 0f
-        var repeatCount = 0
-        val swipeBuffer = StringBuilder()
-
-        val repeat = object : Runnable {
-            override fun run() {
-                if (!held || swipeDeleting) return
-                deleteOne()
-                repeatCount++
-                val delay = max(28L, 115L - repeatCount * 6L)
-                handler.postDelayed(this, delay)
-            }
-        }
-        val startRepeat = Runnable {
-            if (held && !swipeDeleting) {
-                repeated = true
-                repeatCount = 0
-                deleteOne()
-                handler.postDelayed(repeat, 115L)
-            }
-        }
-
-        box.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    held = true
-                    repeated = false
-                    swipeDeleting = false
-                    repeatCount = 0
-                    swipeBuffer.clear()
-                    downX = event.x
-                    lastStepX = event.x
-                    v.isPressed = true
-                    vibrate()
-                    handler.postDelayed(startRepeat, 340L)
-                    true
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = box,
+                kind = MultiTouchKeyGrid.KeyKind.BACKSPACE,
+                onBackspaceTap = { deleteOne() },
+                onBackspaceRepeat = { deleteOne() },
+                onBackspaceSwipeWord = { buf ->
+                    if (prefs.getBoolean("swipe_delete", true)) deleteWordInto(buf)
+                },
+                onBackspaceSwipeEnd = { deleted ->
+                    lastDeletedSwipeText = deleted
+                    forceToolbar = false
+                    refreshTopStrip()
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!swipeDeleting && (downX - event.x) > dp(24)) {
-                        swipeDeleting = true
-                        handler.removeCallbacks(startRepeat)
-                        handler.removeCallbacks(repeat)
-                        lastStepX = event.x
-                        deleteWordInto(swipeBuffer)
-                    } else if (swipeDeleting && (lastStepX - event.x) >= dp(28)) {
-                        lastStepX = event.x
-                        deleteWordInto(swipeBuffer)
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    held = false
-                    handler.removeCallbacks(startRepeat)
-                    handler.removeCallbacks(repeat)
-                    v.isPressed = false
-                    if (swipeDeleting) {
-                        if (swipeBuffer.isNotEmpty()) {
-                            lastDeletedSwipeText = swipeBuffer.toString()
-                            forceToolbar = false
-                            refreshTopStrip()
-                        }
-                    } else if (!repeated) {
-                        deleteOne()
-                    }
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    held = false
-                    handler.removeCallbacks(startRepeat)
-                    handler.removeCallbacks(repeat)
-                    v.isPressed = false
-                    true
-                }
-                else -> true
-            }
-        }
+            )
+        )
         return box
     }
 
-    private fun makeSpacebar(weight: Float): TextView {
+    private fun makeSpacebar(grid: MultiTouchKeyGrid): TextView {
         val label = if (language == "ru") "Русский" else "English"
         val tv = TextView(this).apply {
             text = label
@@ -1289,74 +1477,20 @@ class RiburomImeService : InputMethodService() {
             includeFontPadding = false
             setTextColor(palette.hintText)
             background = keyBg(KeyTone.LETTER)
-            isClickable = true
-            isFocusable = true
-            tag = weight
         }
-        var downX = 0f
-        var lastX = 0f
-        var cursorGesture = false
-        var longSwitched = false
-        val longLangTask = Runnable {
-            if (!cursorGesture && tv.isPressed) {
-                longSwitched = true
-                vibrate(14)
-                switchLanguage()
-            }
-        }
-
-        tv.setOnTouchListener { v, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    lastX = event.x
-                    cursorGesture = false
-                    longSwitched = false
-                    v.isPressed = true
-                    vibrate()
-                    handler.postDelayed(longLangTask, 480L)
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (!cursorGesture && abs(event.x - downX) > dp(12)) {
-                        cursorGesture = true
-                        handler.removeCallbacks(longLangTask)
-                    }
-                    if (cursorGesture) {
-                        val step = dp(16).coerceAtLeast(1)
-                        while (abs(event.x - lastX) >= step) {
-                            val dir = if (event.x > lastX) 1 else -1
-                            moveCursor(dir)
-                            lastX += dir * step
-                        }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    handler.removeCallbacks(longLangTask)
-                    v.isPressed = false
-                    if (!cursorGesture && !longSwitched) insertSpace()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(longLangTask)
-                    v.isPressed = false
-                    true
-                }
-                else -> true
-            }
-        }
+        grid.registerTarget(
+            MultiTouchKeyGrid.KeyTarget(
+                view = tv,
+                kind = MultiTouchKeyGrid.KeyKind.SPACE,
+                onTap = { insertSpace() },
+                onSpaceCursorStep = { dir -> if (prefs.getBoolean("space_cursor", true)) moveCursor(dir) },
+                onSpaceLongPress = { switchLanguage() }
+            )
+        )
         return tv
     }
 
-    private fun makeActionOrFuncKey(
-        label: String,
-        tone: KeyTone,
-        weight: Float,
-        size: Float,
-        isPill: Boolean = false,
-        onClick: () -> Unit
-    ): TextView {
+    private fun makeSimpleKeyView(label: String, tone: KeyTone, size: Float, isPill: Boolean = false): TextView {
         return TextView(this).apply {
             text = label
             textSize = size
@@ -1366,10 +1500,6 @@ class RiburomImeService : InputMethodService() {
             typeface = Typeface.create(if (tone == KeyTone.LETTER) "sans-serif" else "sans-serif-medium", Typeface.NORMAL)
             setTextColor(if (tone == KeyTone.ACTION) palette.actionKeyIcon else palette.keyText)
             background = keyBg(tone, if (isPill) dp(22).toFloat() else dp(7).toFloat())
-            isClickable = true
-            isFocusable = true
-            tag = weight
-            setOnClickListener { vibrate(); onClick() }
         }
     }
 
@@ -1385,15 +1515,6 @@ class RiburomImeService : InputMethodService() {
         shadowPx = if (palette.keyBorders) dp(1) else 0,
         showSurface = palette.keyBorders || tone != KeyTone.LETTER
     )
-
-    private fun addKeyRow(root: LinearLayout, keys: List<View>, heightDp: Int = keyHeight()) {
-        val line = row()
-        keys.forEach { key ->
-            val w = key.tag as? Float ?: 1f
-            line.addView(key, keyParams(w, heightDp))
-        }
-        root.addView(line, rowParams(heightDp))
-    }
 
     private fun addSpacer(line: LinearLayout, weight: Float) {
         line.addView(View(this), LinearLayout.LayoutParams(0, 1, weight))
@@ -1426,24 +1547,29 @@ class RiburomImeService : InputMethodService() {
         rebuildKeyboard()
     }
 
-    private fun cycleShift() {
-        val now = System.currentTimeMillis()
-        capsState = when {
-            capsState == 0 -> 1
-            capsState == 1 && now - lastShiftTapAt < 400L -> 2
-            else -> 0
-        }
-        lastShiftTapAt = now
-        updateLetterLabels()
-    }
-
     private fun updateLetterLabels() {
         letterLabels.forEach { (view, letter) -> view.text = displayLetter(letter) }
         updateShiftAppearance()
     }
 
     private fun commit(value: String) {
-        currentInputConnection?.commitText(value, 1)
+        val conn = currentInputConnection ?: return
+        // Smart punctuation: remove extra space before , . ! ? : ;
+        if (prefs.getBoolean("smart_punct", true) && value in listOf(",", ".", "!", "?", ":", ";")) {
+            val before = conn.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+            if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
+                conn.deleteSurroundingText(1, 0)
+                conn.commitText(value + " ", 1)
+                if (value in listOf(".", "!", "?") && prefs.getBoolean("auto_caps", true)) {
+                    capsState = 1
+                    updateLetterLabels()
+                }
+                scheduleSuggestions()
+                scheduleLiveTranslateIfOpen()
+                return
+            }
+        }
+        conn.commitText(value, 1)
         if (value.length == 1 && value[0].isLetter() && capsState == 1) {
             capsState = 0
             updateLetterLabels()
@@ -1452,13 +1578,18 @@ class RiburomImeService : InputMethodService() {
             updateLetterLabels()
         }
         scheduleSuggestions()
+        scheduleLiveTranslateIfOpen()
     }
 
     private fun insertSpace() {
         val connection = currentInputConnection ?: return
         val finishedWord = currentWord()
         if (!secureField && finishedWord.length >= 2) {
+            if (lastCommittedWord.isNotBlank()) {
+                SmartAssist.learnBigram(lastCommittedWord, finishedWord, language, prefs)
+            }
             KeyMaps.learnWord(finishedWord, language, prefs)
+            lastCommittedWord = finishedWord
         }
         val before = connection.getTextBeforeCursor(2, 0)?.toString().orEmpty()
         val now = System.currentTimeMillis()
@@ -1478,8 +1609,8 @@ class RiburomImeService : InputMethodService() {
             connection.commitText(" ", 1)
         }
         lastSpaceTapAt = now
-        suggestions = emptyList()
-        refreshTopStrip()
+        scheduleSuggestions()
+        scheduleLiveTranslateIfOpen()
     }
 
     private fun deleteOne() {
@@ -1493,6 +1624,7 @@ class RiburomImeService : InputMethodService() {
             connection.deleteSurroundingText(1, 0)
         }
         scheduleSuggestions()
+        scheduleLiveTranslateIfOpen()
     }
 
     private fun deleteWordInto(buffer: StringBuilder) {
@@ -1521,6 +1653,7 @@ class RiburomImeService : InputMethodService() {
         val finishedWord = currentWord()
         if (!secureField && finishedWord.length >= 2) {
             KeyMaps.learnWord(finishedWord, language, prefs)
+            lastCommittedWord = ""
         }
         val action = (currentInputEditorInfo?.imeOptions ?: EditorInfo.IME_ACTION_NONE) and EditorInfo.IME_MASK_ACTION
         if (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED) {
@@ -1537,91 +1670,28 @@ class RiburomImeService : InputMethodService() {
         refreshTopStrip()
     }
 
-    private fun vibrate(ms: Long = 7L) {
+    private fun vibrate(ms: Long = 8L) {
         if (!prefs.getBoolean("haptics", true)) return
+        val strength = prefs.getInt("haptic_strength", 35).coerceIn(5, 100)
+        val scaledMs = (ms * (0.6f + strength / 100f)).toLong().coerceIn(4L, 40L)
+        val amp = (strength * 2.55f).toInt().coerceIn(10, 255)
         try {
             val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(VibrationEffect.createOneShot(ms, 28))
+                vibrator.vibrate(VibrationEffect.createOneShot(scaledMs, amp))
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(ms)
+                vibrator.vibrate(scaledMs)
             }
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     private fun keyHeight() = prefs.getInt("key_height", 47).coerceIn(40, 58)
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun rebuildKeyboard() {
-        setInputView(buildKeyboard())
-    }
+    private fun rebuildKeyboard() { setInputView(buildKeyboard()) }
 
     private fun openSettings() {
-        startActivity(
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    }
-
-    private fun translate() {
-        if (secureField || numericField) return
-        val connection = currentInputConnection ?: return
-        val selected = connection.getSelectedText(0)?.toString().orEmpty()
-        val before = if (selected.isNotBlank()) "" else connection.getTextBeforeCursor(700, 0)?.toString().orEmpty()
-        val source = if (selected.isNotBlank()) selected else before.substringAfterLast('\n').trimEnd()
-        if (source.isBlank()) {
-            Toast.makeText(this, "Выдели текст или напиши строку", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val endpoint = prefs.getString("translate_url", "https://libretranslate.de/translate").orEmpty()
-        val apiKey = prefs.getString("translate_key", "").orEmpty()
-        val target = if (language == "ru") "en" else "ru"
-        Toast.makeText(this, "Перевожу…", Toast.LENGTH_SHORT).show()
-
-        Thread {
-            var translated: String? = null
-            var failure: String? = null
-            var http: HttpURLConnection? = null
-            try {
-                http = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 7000
-                    readTimeout = 10000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                }
-                val request = JSONObject()
-                    .put("q", source)
-                    .put("source", "auto")
-                    .put("target", target)
-                    .put("format", "text")
-                if (apiKey.isNotBlank()) request.put("api_key", apiKey)
-                http.outputStream.use { it.write(request.toString().toByteArray(Charsets.UTF_8)) }
-                val status = http.responseCode
-                val stream = if (status in 200..299) http.inputStream else http.errorStream
-                val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (status !in 200..299) throw IllegalStateException("HTTP $status")
-                translated = JSONObject(response).optString("translatedText").takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("Пустой ответ")
-            } catch (error: Exception) {
-                failure = error.message ?: "Ошибка сети"
-            } finally {
-                http?.disconnect()
-            }
-
-            handler.post {
-                if (translated != null) {
-                    if (selected.isNotBlank()) {
-                        currentInputConnection?.commitText(translated!!, 1)
-                    } else {
-                        currentInputConnection?.deleteSurroundingText(source.length, 0)
-                        currentInputConnection?.commitText(translated!!, 1)
-                    }
-                } else {
-                    Toast.makeText(this, failure ?: "Ошибка перевода", Toast.LENGTH_LONG).show()
-                }
-            }
-        }.start()
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
