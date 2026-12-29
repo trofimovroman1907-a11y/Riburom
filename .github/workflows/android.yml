@@ -36,7 +36,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Riburom-3.0.0-apk
+          name: Riburom-4.0.0-apk
           path: app/build/outputs/apk/debug/Riburom.apk
           if-no-files-found: error
           retention-days: 30
@@ -45,11 +45,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view riburom-v3.0.0 >/dev/null 2>&1; then
-            gh release upload riburom-v3.0.0 app/build/outputs/apk/debug/Riburom.apk --clobber
+          if gh release view riburom-v4.0.0 >/dev/null 2>&1; then
+            gh release upload riburom-v4.0.0 app/build/outputs/apk/debug/Riburom.apk --clobber
           else
-            gh release create riburom-v3.0.0 app/build/outputs/apk/debug/Riburom.apk \
-              --title "Riburom 3.0.0 — Gboard Edition" \
-              --notes "Riburom 3.0.0: authentic Gboard Material You / Light / Dark / AMOLED themes, key popups & long-press alt characters, swipe-left backspace word deletion with undo, spacebar cursor & language switch, one-handed mode, text editor panel, clipboard quick-paste chip, and offline learning dictionary." \
+            gh release create riburom-v4.0.0 app/build/outputs/apk/debug/Riburom.apk \
+              --title "Riburom 4.0.0 — Multi-Touch & Google Translate" \
+              --notes "Riburom 4.0.0: true multi-touch rollover engine (no dropped letters, zero dead zones, chorded Shift), free unlimited Google Translate live bar with mirrors & MyMemory fallback, Gboard-style categorized settings with theme preview gallery, next-word prediction, emoji suggestions, inline calculator, custom text snippets, kaomoji, sound & haptic strength controls." \
               --latest
           fi

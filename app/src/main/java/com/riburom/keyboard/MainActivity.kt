@@ -1,8 +1,10 @@
 package com.riburom.keyboard
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -14,213 +16,618 @@ import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 
 class MainActivity : Activity() {
+
+    private enum class Screen { HOME, THEME, PREFS, GESTURES, SMART, SNIPPETS, TRANSLATE, DATA }
+
     private val prefs by lazy { getSharedPreferences("riburom", Context.MODE_PRIVATE) }
     private lateinit var palette: GboardPalette
+    private var screen = Screen.HOME
 
-    private val themeModes = listOf(
-        GboardTheme.MODE_DYNAMIC to "Material You",
-        GboardTheme.MODE_AUTO to "Системная",
-        GboardTheme.MODE_LIGHT to "Светлая",
-        GboardTheme.MODE_DARK to "Тёмная",
-        GboardTheme.MODE_AMOLED to "AMOLED"
-    )
+    private var pageBg = 0
+    private var cardBg = 0
+    private var chipBg = 0
+    private var ink = 0
+    private var subInk = 0
+    private var accent = 0
+    private var accentText = 0
+    private var dividerColor = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        palette = GboardTheme.resolve(this, prefs)
+        render()
+    }
 
-        val pageBg = if (palette.isDark) Color.parseColor("#121316") else Color.parseColor("#F3F5F9")
-        val cardBg = if (palette.isDark) Color.parseColor("#1E2025") else Color.WHITE
-        val ink = palette.keyText
-        val subInk = palette.hintText
-        val accent = palette.actionKeyBg
-        val accentText = palette.actionKeyIcon
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (screen != Screen.HOME) {
+            screen = Screen.HOME
+            render()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    private fun applyColors() {
+        palette = GboardTheme.resolve(this, prefs)
+        pageBg = if (palette.isDark) Color.parseColor("#121316") else Color.parseColor("#F3F5F9")
+        cardBg = if (palette.isDark) Color.parseColor("#1E2025") else Color.WHITE
+        chipBg = if (palette.isDark) Color.parseColor("#2C2F36") else Color.parseColor("#E9EEF6")
+        ink = palette.keyText
+        subInk = palette.hintText
+        accent = palette.actionKeyBg
+        accentText = palette.actionKeyIcon
+        dividerColor = palette.divider
 
         window.statusBarColor = pageBg
         window.navigationBarColor = pageBg
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        @Suppress("DEPRECATION")
+        var flags = 0
+        if (!palette.isDark) {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = if (!palette.isDark) {
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-            } else 0
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                @Suppress("DEPRECATION")
+                flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
         }
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = flags
+    }
 
-        val page = LinearLayout(this).apply {
+    private fun render() {
+        applyColors()
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(28))
             setBackgroundColor(pageBg)
         }
-        setContentView(ScrollView(this).apply { addView(page); clipToPadding = false })
 
-        page.addView(label("Riburom", 28f, true, ink))
-        page.addView(label("Клавиатура в стиле Gboard", 13.5f, false, subInk))
+        root.addView(buildHeader(), LinearLayout.LayoutParams(-1, -2))
 
-        // Подключение + тест
-        val setupCard = card(cardBg)
-        setupCard.addView(label("Подключение и тест", 17f, true, ink))
-        setupCard.addView(button("1. Включить Riburom", accent, accentText) {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(28))
+        }
+
+        when (screen) {
+            Screen.HOME -> renderHome(body)
+            Screen.THEME -> renderThemes(body)
+            Screen.PREFS -> renderPrefs(body)
+            Screen.GESTURES -> renderGestures(body)
+            Screen.SMART -> renderSmart(body)
+            Screen.SNIPPETS -> renderSnippets(body)
+            Screen.TRANSLATE -> renderTranslate(body)
+            Screen.DATA -> renderData(body)
+        }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(body)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+    }
+
+    private fun buildHeader(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(14), dp(16), dp(10))
+            setBackgroundColor(pageBg)
+        }
+        if (screen != Screen.HOME) {
+            val back = ImageView(this).apply {
+                setImageResource(R.drawable.ic_back)
+                imageTintList = ColorStateList.valueOf(ink)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = rounded(chipBg, 22)
+                setOnClickListener {
+                    screen = Screen.HOME
+                    render()
+                }
+            }
+            bar.addView(back, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) })
+        }
+        val title = when (screen) {
+            Screen.HOME -> "Настройки"
+            Screen.THEME -> "Тема"
+            Screen.PREFS -> "Настройки ввода"
+            Screen.GESTURES -> "Жесты и клавиши"
+            Screen.SMART -> "Умный ввод"
+            Screen.SNIPPETS -> "Сокращения"
+            Screen.TRANSLATE -> "Google Переводчик"
+            Screen.DATA -> "Данные и сброс"
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(label(title, if (screen == Screen.HOME) 28f else 22f, true, ink))
+        if (screen == Screen.HOME) {
+            titleCol.addView(label("Riburom 4.0.0 • Gboard Edition", 12.5f, false, subInk))
+        }
+        bar.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        return bar
+    }
+
+    private fun renderHome(body: LinearLayout) {
+        val setup = card()
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(button("Включить", accent, accentText) {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-        })
-        setupCard.addView(button("2. Выбрать Riburom", accent, accentText) {
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { rightMargin = dp(6) })
+        btnRow.addView(button("Выбрать", chipBg, ink) {
             (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
-        })
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { leftMargin = dp(6) })
+        setup.addView(btnRow)
+
         val testInput = EditText(this).apply {
-            hint = "Нажми сюда, чтобы сразу проверить клаву…"
+            hint = "Попробуй печатать двумя пальцами здесь…"
             setHintTextColor(subInk)
             setTextColor(ink)
-            textSize = 14.5f
+            textSize = 14f
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(if (palette.isDark) Color.parseColor("#2B2D33") else Color.parseColor("#EEF2F7"), 14)
+            background = rounded(chipBg, 14)
         }
-        setupCard.addView(testInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
-        page.addView(setupCard)
+        setup.addView(testInput, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        body.addView(setup)
 
-        // Тема
-        val themeCard = card(cardBg)
-        themeCard.addView(label("Тема и вид", 17f, true, ink))
-        val currentMode = prefs.getString("theme_mode", GboardTheme.MODE_DYNAMIC) ?: GboardTheme.MODE_DYNAMIC
-        val themeScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val themeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        themeModes.forEach { (id, title) ->
-            val active = currentMode == id
-            val chip = TextView(this).apply {
-                text = title
-                textSize = 13f
+        val menuCard = card(padV = 6)
+        val currentThemeName = palette.title
+        val langName = if ((prefs.getString("last_lang", "ru") ?: "ru") == "ru") "Русский / English" else "English / Русский"
+        val srcTitle = TranslatorEngine.findByCode(prefs.getString("tr_src", "auto") ?: "auto").name
+        val dstTitle = TranslatorEngine.findByCode(prefs.getString("tr_dst", "en") ?: "en").name
+        val snippetCount = SmartAssist.getSnippets(prefs).size
+
+        menuCard.addView(menuRow(R.drawable.ic_palette, "Тема", currentThemeName) { screen = Screen.THEME; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_tune, "Настройки ввода", "Цифры, высота, звук, вибрация") { screen = Screen.PREFS; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_gesture, "Жесты и клавиши", "Свайп ⌫, курсор, долгое нажатие") { screen = Screen.GESTURES; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_spellcheck, "Умный ввод", "Подсказки, эмодзи, калькулятор") { screen = Screen.SMART; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_language, "Сокращения", "$snippetCount шт. • напр. спс → спасибо") { screen = Screen.SNIPPETS; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_translate, "Google Переводчик", "$srcTitle → $dstTitle • бесплатно") { screen = Screen.TRANSLATE; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_clipboard, "Данные и сброс", "Языки: $langName • буфер и словарь") { screen = Screen.DATA; render() })
+        body.addView(menuCard)
+    }
+
+    private fun renderThemes(body: LinearLayout) {
+        val currentMode = prefs.getString("theme_mode", null)
+            ?: if (prefs.getBoolean("dark_theme", false)) GboardTheme.MODE_DARK else GboardTheme.MODE_DYNAMIC
+        val borders = prefs.getBoolean("key_borders", true)
+
+        val gridCard = card()
+        gridCard.addView(label("Выбери стиль клавиатуры", 14f, true, ink))
+        gridCard.addView(label("Material You подхватывает цвета обоев на Android 12+", 12.5f, false, subInk))
+
+        val themes = GboardTheme.allThemeIds
+        themes.chunked(2).forEach { pair ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
+            }
+            pair.forEachIndexed { idx, themeId ->
+                val preview = buildThemeCard(themeId, currentMode == themeId, borders)
+                row.addView(preview, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (idx == 0) rightMargin = dp(5) else leftMargin = dp(5)
+                })
+            }
+            if (pair.size == 1) {
+                row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(5) })
+            }
+            gridCard.addView(row)
+        }
+        body.addView(gridCard)
+
+        val opts = card()
+        opts.addView(toggleRow("Границы клавиш", "Рамки и тени как в Gboard", "key_borders", true) { render() })
+        opts.addView(hairline())
+        opts.addView(toggleRow("Всплывающие клавиши", "Превью буквы над пальцем", "key_preview", true))
+        opts.addView(hairline())
+        opts.addView(toggleRow("Подсказки символов", "Цифры и знаки в углу клавиш", "show_hints", true))
+        body.addView(opts)
+    }
+
+    private fun buildThemeCard(themeId: String, selected: Boolean, borders: Boolean): View {
+        val p = GboardTheme.resolveById(this, themeId, borders)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(p.boardBg)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(if (selected) 2 else 1), if (selected) accent else dividerColor)
+            }
+            setOnClickListener {
+                prefs.edit()
+                    .putString("theme_mode", themeId)
+                    .putBoolean("dark_theme", p.isDark)
+                    .apply()
+                render()
+            }
+        }
+
+        // Mini keyboard illustration
+        fun miniRow(counts: Int, hasAction: Boolean = false) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(-1, dp(13)).apply { topMargin = dp(3) }
+            for (i in 0 until counts) {
+                val color = when {
+                    hasAction && i == counts - 1 -> p.actionKeyBg
+                    hasAction && i == 0 -> p.funcKeyBg
+                    else -> if (borders) p.keyBg else Color.TRANSPARENT
+                }
+                val weight = if (hasAction && i == 2) 2.6f else 1f
+                addView(View(this@MainActivity).apply {
+                    background = rounded(color, 3)
+                }, LinearLayout.LayoutParams(0, -1, weight).apply {
+                    setMargins(dp(1), 0, dp(1), 0)
+                })
+            }
+        }
+        card.addView(miniRow(7))
+        card.addView(miniRow(6))
+        card.addView(miniRow(4, hasAction = true))
+
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        footer.addView(label(p.title, 12.5f, true, p.keyText), LinearLayout.LayoutParams(0, -2, 1f))
+        if (selected) {
+            val badge = TextView(this).apply {
+                text = "✓"
+                textSize = 11f
                 gravity = Gravity.CENTER
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                setTextColor(if (active) accentText else ink)
-                background = rounded(if (active) accent else if (palette.isDark) Color.parseColor("#2B2D33") else Color.parseColor("#E7ECF4"), 20)
-                setOnClickListener {
-                    prefs.edit()
-                        .putString("theme_mode", id)
-                        .putBoolean("dark_theme", id == GboardTheme.MODE_DARK || id == GboardTheme.MODE_AMOLED)
-                        .apply()
-                    recreate()
+                setTextColor(accentText)
+                background = rounded(accent, 10)
+            }
+            footer.addView(badge, LinearLayout.LayoutParams(dp(18), dp(18)))
+        }
+        card.addView(footer)
+        return card
+    }
+
+    private fun renderPrefs(body: LinearLayout) {
+        val layoutCard = card()
+        layoutCard.addView(toggleRow("Цифровой ряд сверху", "Отдельная строка 1–0 над буквами", "number_row", false))
+        layoutCard.addView(hairline())
+        layoutCard.addView(sliderRow("Высота клавиш", "key_height", 40, 58, 47, "dp"))
+        body.addView(layoutCard)
+
+        val fbCard = card()
+        fbCard.addView(toggleRow("Вибрация при нажатии", "Тактильный отклик клавиш", "haptics", true))
+        fbCard.addView(hairline())
+        fbCard.addView(sliderRow("Сила вибрации", "haptic_strength", 5, 100, 35, "%"))
+        fbCard.addView(hairline())
+        fbCard.addView(toggleRow("Звук нажатия клавиш", "Системный клик при печати", "sound_on_keypress", false))
+        body.addView(fbCard)
+
+        val test = card()
+        test.addView(label("Быстрая проверка", 14f, true, ink))
+        test.addView(EditText(this).apply {
+            hint = "Проверь высоту, вибрацию и звук здесь…"
+            setHintTextColor(subInk)
+            setTextColor(ink)
+            textSize = 14f
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = rounded(chipBg, 14)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        body.addView(test)
+    }
+
+    private fun renderGestures(body: LinearLayout) {
+        val c = card()
+        c.addView(toggleRow("Удаление слов свайпом", "Потяни влево от ⌫ для удаления слов с откатом", "swipe_delete", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Курсор свайпом по пробелу", "Води пальцем по пробелу влево и вправо", "space_cursor", true))
+        c.addView(hairline())
+        c.addView(sliderRow("Задержка долгого нажатия", "long_press_ms", 160, 600, 280, "мс", step = 10))
+        body.addView(c)
+
+        val tips = card()
+        tips.addView(label("Мультитач и быстрая печать", 14f, true, ink))
+        tips.addView(label(
+            "• Можно зажимать Shift одним пальцем и печатать заглавными вторым.\n" +
+            "• При быстром нажатии двумя пальцами первая буква фиксируется сразу при касании второй — буквы не теряются.\n" +
+            "• Удержание пробела переключает язык, удержание глобуса открывает выбор клавиатур.",
+            13f, false, subInk
+        ))
+        body.addView(tips)
+    }
+
+    private fun renderSmart(body: LinearLayout) {
+        val c = card()
+        c.addView(toggleRow("Подсказки и автоисправление", "Словарь + правка опечаток в 1 букву", "show_suggestions", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Предсказание следующего слова", "Обучается на твоих частых парах слов", "next_word_predict", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Подсказки эмодзи", "Пишешь «огонь» → в полосе появится 🔥", "emoji_suggestions", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Автозаглавная буква", "Заглавная в начале предложения", "auto_caps", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Умная пунктуация", "Убирает лишний пробел перед , . ! ?", "smart_punct", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Точка двойным пробелом", "Быстрый ввод точки в конце фразы", "double_space_period", true))
+        c.addView(hairline())
+        c.addView(toggleRow("Текстовые сокращения", "Напр. «спс» → «спасибо» в подсказках", "snippets_enabled", true))
+        body.addView(c)
+
+        val calcTip = card()
+        calcTip.addView(label("Встроенный мини-калькулятор", 14f, true, ink))
+        calcTip.addView(label("Просто напиши пример вроде 25*4 или (120+80)/4 — в верхней полосе сразу появится ответ «= 100», жми чтобы заменить.", 13f, false, subInk))
+        body.addView(calcTip)
+    }
+
+    private fun renderSnippets(body: LinearLayout) {
+        val topCard = card()
+        topCard.addView(label("Быстрые сокращения", 14f, true, ink))
+        topCard.addView(label("Пишешь короткий триггер — в верхней полосе появляется полная фраза.", 12.5f, false, subInk))
+        topCard.addView(button("+ Добавить сокращение", accent, accentText) { showAddSnippetDialog() })
+        body.addView(topCard)
+
+        val map = SmartAssist.getSnippets(prefs)
+        val listCard = card(padV = 6)
+        if (map.isEmpty()) {
+            listCard.addView(label("Список пуст", 13.5f, false, subInk).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(16), 0, dp(16))
+            })
+        } else {
+            map.entries.forEachIndexed { idx, (k, v) ->
+                if (idx > 0) listCard.addView(hairline())
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                }
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(label(k, 15f, true, accent))
+                col.addView(label(v, 13.5f, false, ink))
+                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                val del = TextView(this).apply {
+                    text = "×"
+                    textSize = 22f
+                    gravity = Gravity.CENTER
+                    setTextColor(subInk)
+                    setOnClickListener {
+                        val copy = LinkedHashMap(map)
+                        copy.remove(k)
+                        SmartAssist.saveSnippets(prefs, copy)
+                        render()
+                    }
+                }
+                row.addView(del, LinearLayout.LayoutParams(dp(40), dp(40)))
+                listCard.addView(row)
+            }
+        }
+        body.addView(listCard)
+    }
+
+    private fun showAddSnippetDialog() {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val triggerEt = EditText(this).apply { hint = "Сокращение (напр. дс)"; setSingleLine(true) }
+        val phraseEt = EditText(this).apply { hint = "Полный текст (напр. до связи!)" }
+        wrap.addView(triggerEt)
+        wrap.addView(phraseEt)
+
+        AlertDialog.Builder(this)
+            .setTitle("Новое сокращение")
+            .setView(wrap)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val k = triggerEt.text.toString().trim().lowercase(Locale.getDefault())
+                val v = phraseEt.text.toString().trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) {
+                    val copy = LinkedHashMap(SmartAssist.getSnippets(prefs))
+                    copy[k] = v
+                    SmartAssist.saveSnippets(prefs, copy)
+                    render()
+                } else {
+                    Toast.makeText(this, "Заполни оба поля", Toast.LENGTH_SHORT).show()
                 }
             }
-            themeRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(3), dp(6), dp(3), dp(6)) })
-        }
-        themeScroll.addView(themeRow)
-        themeCard.addView(themeScroll)
-        themeCard.addView(toggle("Границы клавиш", "key_borders", true, ink))
-        themeCard.addView(toggle("Всплывающие клавиши", "key_preview", true, ink))
-        themeCard.addView(toggle("Подсказки символов на клавишах", "show_hints", true, ink))
-        themeCard.addView(toggle("Цифровой ряд сверху", "number_row", false, ink))
+            .show()
+    }
 
-        val heightLabel = label("Высота клавиш: " + prefs.getInt("key_height", 47) + " dp", 14f, false, ink)
-        themeCard.addView(heightLabel)
-        themeCard.addView(SeekBar(this).apply {
-            max = 18
-            progress = (prefs.getInt("key_height", 47) - 40).coerceIn(0, 18)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    val v = p + 40
-                    heightLabel.text = "Высота клавиш: $v dp"
-                    if (fromUser) prefs.edit().putInt("key_height", v).apply()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-        page.addView(themeCard)
+    private fun renderTranslate(body: LinearLayout) {
+        val info = card()
+        info.addView(label("Бесплатный Google Переводчик", 15f, true, ink))
+        info.addView(label("Работает напрямую без API-ключей и регистраций. Если основной сервер недоступен, автоматически включается резервное зеркало Google и MyMemory.", 13f, false, subInk))
+        body.addView(info)
 
-        // Набор текста
-        val typingCard = card(cardBg)
-        typingCard.addView(label("Набор и жесты", 17f, true, ink))
-        typingCard.addView(toggle("Вибрация клавиш", "haptics", true, ink))
-        typingCard.addView(toggle("Автозаглавная буква", "auto_caps", true, ink))
-        typingCard.addView(toggle("Точка двойным пробелом", "double_space_period", true, ink))
+        val langCard = card()
+        val srcCode = prefs.getString("tr_src", "auto") ?: "auto"
+        val dstCode = prefs.getString("tr_dst", "en") ?: "en"
 
-        val delayLabel = label("Задержка долгого нажатия: " + prefs.getInt("long_press_ms", 300) + " мс", 14f, false, ink)
-        typingCard.addView(delayLabel)
-        typingCard.addView(SeekBar(this).apply {
-            max = 42
-            progress = ((prefs.getInt("long_press_ms", 300) - 180) / 10).coerceIn(0, 42)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                    val v = 180 + p * 10
-                    delayLabel.text = "Задержка долгого нажатия: $v мс"
-                    if (fromUser) prefs.edit().putInt("long_press_ms", v).apply()
-                }
-                override fun onStartTrackingTouch(s: SeekBar?) {}
-                override fun onStopTrackingTouch(s: SeekBar?) {}
-            })
-        })
-        typingCard.addView(label("Жесты: свайп по пробелу двигает курсор • удержание пробела меняет язык • свайп влево от ⌫ удаляет слова (с кнопкой возврата).", 12.5f, false, subInk))
-        page.addView(typingCard)
-
-        // Переводчик
-        val translateCard = card(cardBg)
-        translateCard.addView(label("Переводчик", 17f, true, ink))
-        val endpoint = EditText(this).apply {
-            setSingleLine(true); textSize = 14f; setTextColor(ink); setHintTextColor(subInk)
-            hint = "HTTPS-адрес LibreTranslate"
-            setText(prefs.getString("translate_url", "https://libretranslate.de/translate"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(if (palette.isDark) Color.parseColor("#2B2D33") else Color.parseColor("#EEF2F7"), 12)
-        }
-        translateCard.addView(endpoint, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
-        val apiKey = EditText(this).apply {
-            setSingleLine(true); textSize = 14f; setTextColor(ink); setHintTextColor(subInk)
-            hint = "API-ключ (опционально)"
-            setText(prefs.getString("translate_key", ""))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = rounded(if (palette.isDark) Color.parseColor("#2B2D33") else Color.parseColor("#EEF2F7"), 12)
-        }
-        translateCard.addView(apiKey, LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(8) })
-        translateCard.addView(button("Сохранить переводчик", accent, accentText) {
-            val addr = endpoint.text.toString().trim()
-            if (!addr.startsWith("https://")) Toast.makeText(this, "Нужен HTTPS-адрес", Toast.LENGTH_SHORT).show()
-            else {
-                prefs.edit().putString("translate_url", addr).putString("translate_key", apiKey.text.toString().trim()).apply()
-                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
+        langCard.addView(menuRow(R.drawable.ic_translate, "Язык оригинала", TranslatorEngine.findByCode(srcCode).name) {
+            showLangPicker("Язык оригинала", TranslatorEngine.languages, srcCode) { chosen ->
+                prefs.edit().putString("tr_src", chosen).apply()
+                render()
             }
         })
-        page.addView(translateCard)
+        langCard.addView(hairline())
+        langCard.addView(menuRow(R.drawable.ic_language, "Переводить на", TranslatorEngine.findByCode(dstCode).name) {
+            showLangPicker("Язык перевода", TranslatorEngine.targetLanguages, dstCode) { chosen ->
+                prefs.edit().putString("tr_dst", chosen).apply()
+                render()
+            }
+        })
+        body.addView(langCard)
 
-        // Данные
-        val dataCard = card(cardBg)
-        dataCard.addView(label("Приватность и данные", 17f, true, ink))
-        dataCard.addView(button("Очистить буфер обмена", if (palette.isDark) Color.parseColor("#353840") else Color.parseColor("#E2E7F0"), ink) {
+        val tip = card()
+        tip.addView(label("Как пользоваться", 14f, true, ink))
+        tip.addView(label("Нажми иконку перевода на верхней панели клавиатуры — откроется живая строка перевода прямо над клавишами. Пиши текст или выдели сообщение, затем жми «Заменить».", 13f, false, subInk))
+        body.addView(tip)
+    }
+
+    private fun showLangPicker(title: String, list: List<TranslateLang>, current: String, onPick: (String) -> Unit) {
+        val names = list.map { if (it.code == current) "✓ ${it.name}" else it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(names) { _, which -> onPick(list[which].code) }
+            .show()
+    }
+
+    private fun renderData(body: LinearLayout) {
+        val c = card()
+        c.addView(label("Приватность", 15f, true, ink))
+        c.addView(label("История буфера обмена, выученные слова и пары слов хранятся только на этом устройстве. В полях паролей буфер, подсказки и переводчик автоматически отключаются.", 13f, false, subInk))
+        c.addView(button("Очистить буфер обмена", chipBg, ink) {
             prefs.edit().remove("clipboard_history").remove("clipboard_pinned").apply()
             Toast.makeText(this, "Буфер очищен", Toast.LENGTH_SHORT).show()
         })
-        dataCard.addView(button("Сбросить выученные слова", if (palette.isDark) Color.parseColor("#353840") else Color.parseColor("#E2E7F0"), ink) {
-            prefs.edit().remove("user_dict_ru").remove("user_dict_en").apply()
-            Toast.makeText(this, "Словарь очищен", Toast.LENGTH_SHORT).show()
+        c.addView(button("Сбросить выученные слова и биграммы", chipBg, ink) {
+            prefs.edit().remove("user_dict_ru").remove("user_dict_en").remove("bigrams_ru").remove("bigrams_en").apply()
+            Toast.makeText(this, "Словарь сброшен", Toast.LENGTH_SHORT).show()
         })
-        page.addView(dataCard)
-
-        page.addView(label("Riburom 3.0.0 • Gboard Edition • Android 6.0+", 12f, false, subInk).apply {
-            gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, 0)
+        c.addView(button("Вернуть стандартные настройки", Color.parseColor("#D93025"), Color.WHITE) {
+            prefs.edit().clear().apply()
+            Toast.makeText(this, "Настройки сброшены", Toast.LENGTH_SHORT).show()
+            screen = Screen.HOME
+            render()
         })
+        body.addView(c)
     }
 
-    private fun toggle(title: String, key: String, def: Boolean, ink: Int) = Switch(this).apply {
-        text = title
-        textSize = 14.5f
-        setTextColor(ink)
-        setPadding(0, dp(8), 0, dp(8))
-        isChecked = prefs.getBoolean(key, def)
-        setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean(key, checked).apply() }
+    private fun menuRow(iconRes: Int, title: String, subtitle: String, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            setOnClickListener { onClick() }
+        }
+        val iconWrap = FrameLayout(this).apply {
+            background = rounded(chipBg, 14)
+        }
+        val iv = ImageView(this).apply {
+            setImageResource(iconRes)
+            imageTintList = ColorStateList.valueOf(accent)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        iconWrap.addView(iv, FrameLayout.LayoutParams(-1, -1))
+        row.addView(iconWrap, LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(14) })
+
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(label(title, 15.5f, true, ink))
+        col.addView(label(subtitle, 12.5f, false, subInk))
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val chevron = TextView(this).apply {
+            text = "›"
+            textSize = 22f
+            setTextColor(subInk)
+            setPadding(dp(6), 0, dp(4), 0)
+        }
+        row.addView(chevron)
+        return row
     }
 
-    private fun card(bg: Int) = LinearLayout(this).apply {
+    private fun toggleRow(
+        title: String,
+        subtitle: String,
+        key: String,
+        defaultVal: Boolean,
+        onChanged: ((Boolean) -> Unit)? = null
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(label(title, 14.5f, true, ink))
+        col.addView(label(subtitle, 12f, false, subInk))
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) })
+
+        val sw = Switch(this).apply {
+            isChecked = prefs.getBoolean(key, defaultVal)
+            thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(accent, if (palette.isDark) Color.parseColor("#9AA0A6") else Color.WHITE)
+            )
+            trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.argb(110, Color.red(accent), Color.green(accent), Color.blue(accent)), chipBg)
+            )
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(key, checked).apply()
+                onChanged?.invoke(checked)
+            }
+        }
+        row.addView(sw)
+        row.setOnClickListener { sw.toggle() }
+        return row
+    }
+
+    private fun sliderRow(
+        title: String,
+        key: String,
+        minVal: Int,
+        maxVal: Int,
+        defaultVal: Int,
+        unit: String,
+        step: Int = 1
+    ): View {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(6))
+        }
+        val current = prefs.getInt(key, defaultVal).coerceIn(minVal, maxVal)
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        head.addView(label(title, 14.5f, true, ink), LinearLayout.LayoutParams(0, -2, 1f))
+        val valueTv = label("$current $unit", 13.5f, true, accent)
+        head.addView(valueTv)
+        wrap.addView(head)
+
+        val seek = SeekBar(this).apply {
+            max = ((maxVal - minVal) / step).coerceAtLeast(1)
+            progress = ((current - minVal) / step).coerceIn(0, max)
+            progressTintList = ColorStateList.valueOf(accent)
+            thumbTintList = ColorStateList.valueOf(accent)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    val v = minVal + p * step
+                    valueTv.text = "$v $unit"
+                    if (fromUser) prefs.edit().putInt(key, v).apply()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        wrap.addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        return wrap
+    }
+
+    private fun card(padV: Int = 14) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(16), dp(14), dp(16), dp(14))
-        background = rounded(bg, 22)
+        setPadding(dp(16), dp(padV), dp(16), dp(padV))
+        background = rounded(cardBg, 22)
         layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+    }
+
+    private fun hairline() = View(this).apply {
+        setBackgroundColor(dividerColor)
+        layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(0, dp(2), 0, dp(2)) }
     }
 
     private fun label(value: String, size: Float, bold: Boolean, color: Int) = TextView(this).apply {
@@ -228,15 +635,16 @@ class MainActivity : Activity() {
         textSize = size
         setTextColor(color)
         typeface = if (bold) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.create("sans-serif", Typeface.NORMAL)
-        setPadding(0, dp(3), 0, dp(3))
+        setPadding(0, dp(1), 0, dp(1))
     }
 
     private fun button(value: String, bg: Int, fg: Int, action: () -> Unit) = Button(this).apply {
         text = value
         isAllCaps = false
         textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(fg)
-        background = rounded(bg, 20)
+        background = rounded(bg, 22)
         stateListAnimator = null
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(-1, dp(46)).apply { topMargin = dp(10) }
