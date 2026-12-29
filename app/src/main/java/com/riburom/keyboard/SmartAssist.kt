@@ -82,7 +82,11 @@ object SmartAssist {
 
     fun saveSnippets(prefs: SharedPreferences, snippets: Map<String, String>) {
         val obj = JSONObject()
-        snippets.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) obj.put(k.trim().lowercase(Locale.getDefault()), v.trim()) }
+        snippets.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) {
+                obj.put(k.trim().lowercase(Locale.getDefault()), v.trim())
+            }
+        }
         prefs.edit().putString("text_snippets", obj.toString()).apply()
     }
 
@@ -107,8 +111,8 @@ object SmartAssist {
         val obj = try { JSONObject(prefs.getString(key, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         obj.put(p, n)
         if (obj.length() > 150) {
-            val first = obj.keys().next()
-            obj.remove(first)
+            val keys = obj.keys()
+            if (keys.hasNext()) obj.remove(keys.next())
         }
         prefs.edit().putString(key, obj.toString()).apply()
     }
@@ -134,7 +138,7 @@ object SmartAssist {
         if (!expr.any { it in charArrayOf('+', '-', '*', '/') }) return null
         if (!expr.all { it.isDigit() || it in charArrayOf('.', '+', '-', '*', '/', '(', ')') }) return null
         return try {
-            val value = parseExpression(expr)
+            val value = ExprParser(expr).parse()
             if (value.isNaN() || value.isInfinite()) return null
             val rounded = if (abs(value - value.toLong()) < 1e-9) value.toLong().toString()
             else String.format(Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
@@ -144,10 +148,18 @@ object SmartAssist {
         }
     }
 
-    private fun parseExpression(s: String): Double {
-        var pos = 0
-        fun peek() = if (pos < s.length) s[pos] else '\u0000'
-        fun parseAddSub(): Double {
+    private class ExprParser(private val s: String) {
+        private var pos = 0
+
+        private fun peek(): Char = if (pos < s.length) s[pos] else '\u0000'
+
+        fun parse(): Double {
+            val res = parseAddSub()
+            if (pos != s.length) throw IllegalArgumentException()
+            return res
+        }
+
+        private fun parseAddSub(): Double {
             var x = parseMulDiv()
             while (true) {
                 x = when (peek()) {
@@ -157,17 +169,24 @@ object SmartAssist {
                 }
             }
         }
-        fun parseMulDiv(): Double {
+
+        private fun parseMulDiv(): Double {
             var x = parseFactor()
             while (true) {
                 x = when (peek()) {
                     '*' -> { pos++; x * parseFactor() }
-                    '/' -> { pos++; val d = parseFactor(); if (d == 0.0) throw ArithmeticException(); x / d }
+                    '/' -> {
+                        pos++
+                        val d = parseFactor()
+                        if (d == 0.0) throw ArithmeticException()
+                        x / d
+                    }
                     else -> return x
                 }
             }
         }
-        fun parseFactor(): Double {
+
+        private fun parseFactor(): Double {
             if (peek() == '+') { pos++; return parseFactor() }
             if (peek() == '-') { pos++; return -parseFactor() }
             if (peek() == '(') {
@@ -182,8 +201,5 @@ object SmartAssist {
             if (start == pos) throw IllegalArgumentException()
             return s.substring(start, pos).toDouble()
         }
-        val res = parseAddSub()
-        if (pos != s.length) throw IllegalArgumentException()
-        return res
     }
 }
