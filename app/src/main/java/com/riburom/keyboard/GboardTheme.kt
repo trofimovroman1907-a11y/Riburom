@@ -12,6 +12,8 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 
 data class GboardPalette(
+    val id: String,
+    val title: String,
     val isDark: Boolean,
     val boardBg: Int,
     val stripBg: Int,
@@ -42,15 +44,27 @@ object GboardTheme {
     const val MODE_LIGHT = "light"
     const val MODE_DARK = "dark"
     const val MODE_AMOLED = "amoled"
+    const val MODE_OCEAN = "ocean"
+    const val MODE_SAGE = "sage"
+    const val MODE_SAKURA = "sakura"
+    const val MODE_GRAPHITE = "graphite"
+
+    val allThemeIds = listOf(
+        MODE_DYNAMIC, MODE_AUTO, MODE_LIGHT, MODE_DARK,
+        MODE_AMOLED, MODE_OCEAN, MODE_SAGE, MODE_SAKURA, MODE_GRAPHITE
+    )
 
     fun resolve(context: Context, prefs: SharedPreferences): GboardPalette {
         val mode = prefs.getString("theme_mode", null) ?: if (prefs.getBoolean("dark_theme", false)) MODE_DARK else MODE_DYNAMIC
-        val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val keyBorders = prefs.getBoolean("key_borders", true)
+        return resolveById(context, mode, keyBorders)
+    }
 
+    fun resolveById(context: Context, mode: String, keyBorders: Boolean = true): GboardPalette {
+        val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val useDark = when (mode) {
-            MODE_DARK, MODE_AMOLED -> true
-            MODE_LIGHT -> false
+            MODE_DARK, MODE_AMOLED, MODE_OCEAN, MODE_GRAPHITE -> true
+            MODE_LIGHT, MODE_SAGE, MODE_SAKURA -> false
             else -> systemDark
         }
 
@@ -58,83 +72,101 @@ object GboardTheme {
             return dynamicPalette(context, useDark, keyBorders)
         }
 
-        if (mode == MODE_AMOLED) {
-            return GboardPalette(
-                isDark = true,
-                boardBg = Color.parseColor("#000000"),
-                stripBg = Color.parseColor("#0A0A0A"),
-                keyBg = Color.parseColor("#1C1C1E"),
-                keyPressedBg = Color.parseColor("#2C2C2E"),
-                keyShadow = Color.parseColor("#000000"),
-                funcKeyBg = Color.parseColor("#141416"),
-                funcKeyPressedBg = Color.parseColor("#242428"),
-                actionKeyBg = Color.parseColor("#8AB4F8"),
-                actionKeyIcon = Color.parseColor("#062E6F"),
-                shiftActiveBg = Color.parseColor("#8AB4F8"),
-                shiftActiveIcon = Color.parseColor("#062E6F"),
-                keyText = Color.parseColor("#F2F2F7"),
-                hintText = Color.parseColor("#8E8E93"),
-                toolbarIcon = Color.parseColor("#C7C7CC"),
-                toolbarActiveBg = Color.parseColor("#2C2C2E"),
-                popupBg = Color.parseColor("#2C2C2E"),
-                popupHighlightBg = Color.parseColor("#8AB4F8"),
-                popupText = Color.parseColor("#FFFFFF"),
-                divider = Color.parseColor("#222224"),
-                ripple = Color.argb(60, 255, 255, 255),
-                keyBorders = keyBorders
+        return when (mode) {
+            MODE_AMOLED -> GboardPalette(
+                MODE_AMOLED, "AMOLED", true,
+                boardBg = Color.parseColor("#000000"), stripBg = Color.parseColor("#050505"),
+                keyBg = Color.parseColor("#1B1C1E"), keyPressedBg = Color.parseColor("#2E3035"),
+                keyShadow = Color.parseColor("#000000"), funcKeyBg = Color.parseColor("#121315"),
+                funcKeyPressedBg = Color.parseColor("#25272B"), actionKeyBg = Color.parseColor("#8AB4F8"),
+                actionKeyIcon = Color.parseColor("#062E6F"), shiftActiveBg = Color.parseColor("#8AB4F8"),
+                shiftActiveIcon = Color.parseColor("#062E6F"), keyText = Color.parseColor("#F2F2F7"),
+                hintText = Color.parseColor("#8E8E93"), toolbarIcon = Color.parseColor("#C7C7CC"),
+                toolbarActiveBg = Color.parseColor("#2A2C30"), popupBg = Color.parseColor("#2C2E33"),
+                popupHighlightBg = Color.parseColor("#8AB4F8"), popupText = Color.parseColor("#FFFFFF"),
+                divider = Color.parseColor("#222428"), ripple = Color.argb(65, 255, 255, 255), keyBorders = keyBorders
             )
-        }
-
-        return if (useDark) {
-            GboardPalette(
-                isDark = true,
-                boardBg = Color.parseColor("#1B1B1F"),
-                stripBg = Color.parseColor("#1B1B1F"),
-                keyBg = Color.parseColor("#303136"),
-                keyPressedBg = Color.parseColor("#45474F"),
-                keyShadow = Color.parseColor("#101114"),
-                funcKeyBg = Color.parseColor("#25262B"),
-                funcKeyPressedBg = Color.parseColor("#383A42"),
-                actionKeyBg = Color.parseColor("#A8C7FA"),
-                actionKeyIcon = Color.parseColor("#062E6F"),
-                shiftActiveBg = Color.parseColor("#D3E3FD"),
-                shiftActiveIcon = Color.parseColor("#062E6F"),
-                keyText = Color.parseColor("#E3E3E8"),
-                hintText = Color.parseColor("#9AA0A6"),
-                toolbarIcon = Color.parseColor("#C4C7C5"),
-                toolbarActiveBg = Color.parseColor("#393B42"),
-                popupBg = Color.parseColor("#3C4043"),
-                popupHighlightBg = Color.parseColor("#A8C7FA"),
-                popupText = Color.parseColor("#F1F3F4"),
-                divider = Color.parseColor("#2F3136"),
-                ripple = Color.argb(55, 255, 255, 255),
-                keyBorders = keyBorders
+            MODE_OCEAN -> GboardPalette(
+                MODE_OCEAN, "Океан", true,
+                boardBg = Color.parseColor("#0F1D2C"), stripBg = Color.parseColor("#0F1D2C"),
+                keyBg = Color.parseColor("#1C3147"), keyPressedBg = Color.parseColor("#2B4866"),
+                keyShadow = Color.parseColor("#08111A"), funcKeyBg = Color.parseColor("#152638"),
+                funcKeyPressedBg = Color.parseColor("#233C56"), actionKeyBg = Color.parseColor("#64B5F6"),
+                actionKeyIcon = Color.parseColor("#072540"), shiftActiveBg = Color.parseColor("#90CAF9"),
+                shiftActiveIcon = Color.parseColor("#072540"), keyText = Color.parseColor("#EAF4FF"),
+                hintText = Color.parseColor("#8FB2D1"), toolbarIcon = Color.parseColor("#B8D4EE"),
+                toolbarActiveBg = Color.parseColor("#233E5A"), popupBg = Color.parseColor("#25405C"),
+                popupHighlightBg = Color.parseColor("#64B5F6"), popupText = Color.parseColor("#FFFFFF"),
+                divider = Color.parseColor("#20374F"), ripple = Color.argb(60, 144, 202, 249), keyBorders = keyBorders
             )
-        } else {
-            GboardPalette(
-                isDark = false,
-                boardBg = Color.parseColor("#ECEFF4"),
-                stripBg = Color.parseColor("#ECEFF4"),
-                keyBg = Color.parseColor("#FFFFFF"),
-                keyPressedBg = Color.parseColor("#DCE3EE"),
-                keyShadow = Color.parseColor("#C5CBD3"),
-                funcKeyBg = Color.parseColor("#D7DFEA"),
-                funcKeyPressedBg = Color.parseColor("#C2CDE0"),
-                actionKeyBg = Color.parseColor("#1A73E8"),
-                actionKeyIcon = Color.parseColor("#FFFFFF"),
-                shiftActiveBg = Color.parseColor("#D3E3FD"),
-                shiftActiveIcon = Color.parseColor("#0B57D0"),
-                keyText = Color.parseColor("#1F1F1F"),
-                hintText = Color.parseColor("#5F6368"),
-                toolbarIcon = Color.parseColor("#444746"),
-                toolbarActiveBg = Color.parseColor("#D3E3FD"),
-                popupBg = Color.parseColor("#FFFFFF"),
-                popupHighlightBg = Color.parseColor("#1A73E8"),
-                popupText = Color.parseColor("#1F1F1F"),
-                divider = Color.parseColor("#D5DBE3"),
-                ripple = Color.argb(45, 26, 115, 232),
-                keyBorders = keyBorders
+            MODE_SAGE -> GboardPalette(
+                MODE_SAGE, "Шалфей", false,
+                boardBg = Color.parseColor("#E7EFE9"), stripBg = Color.parseColor("#E7EFE9"),
+                keyBg = Color.parseColor("#FFFFFF"), keyPressedBg = Color.parseColor("#D2E4D7"),
+                keyShadow = Color.parseColor("#BDD0C3"), funcKeyBg = Color.parseColor("#CFE0D4"),
+                funcKeyPressedBg = Color.parseColor("#B9D2C1"), actionKeyBg = Color.parseColor("#2E6F4E"),
+                actionKeyIcon = Color.parseColor("#FFFFFF"), shiftActiveBg = Color.parseColor("#BFE2CC"),
+                shiftActiveIcon = Color.parseColor("#1B4D34"), keyText = Color.parseColor("#1A261F"),
+                hintText = Color.parseColor("#576E60"), toolbarIcon = Color.parseColor("#3F5447"),
+                toolbarActiveBg = Color.parseColor("#C6DFCF"), popupBg = Color.parseColor("#FFFFFF"),
+                popupHighlightBg = Color.parseColor("#2E6F4E"), popupText = Color.parseColor("#1A261F"),
+                divider = Color.parseColor("#CADACF"), ripple = Color.argb(45, 46, 111, 78), keyBorders = keyBorders
             )
+            MODE_SAKURA -> GboardPalette(
+                MODE_SAKURA, "Сакура", false,
+                boardBg = Color.parseColor("#F6EAEF"), stripBg = Color.parseColor("#F6EAEF"),
+                keyBg = Color.parseColor("#FFFFFF"), keyPressedBg = Color.parseColor("#EDD3DF"),
+                keyShadow = Color.parseColor("#DAC2CD"), funcKeyBg = Color.parseColor("#EBD5DF"),
+                funcKeyPressedBg = Color.parseColor("#DFC1CF"), actionKeyBg = Color.parseColor("#B84373"),
+                actionKeyIcon = Color.parseColor("#FFFFFF"), shiftActiveBg = Color.parseColor("#F4C6D8"),
+                shiftActiveIcon = Color.parseColor("#7D1F48"), keyText = Color.parseColor("#2B1C23"),
+                hintText = Color.parseColor("#7A5D6A"), toolbarIcon = Color.parseColor("#5C424E"),
+                toolbarActiveBg = Color.parseColor("#ECCAD8"), popupBg = Color.parseColor("#FFFFFF"),
+                popupHighlightBg = Color.parseColor("#B84373"), popupText = Color.parseColor("#2B1C23"),
+                divider = Color.parseColor("#E2CCD6"), ripple = Color.argb(45, 184, 67, 115), keyBorders = keyBorders
+            )
+            MODE_GRAPHITE -> GboardPalette(
+                MODE_GRAPHITE, "Графит", true,
+                boardBg = Color.parseColor("#222428"), stripBg = Color.parseColor("#222428"),
+                keyBg = Color.parseColor("#373A40"), keyPressedBg = Color.parseColor("#4C5058"),
+                keyShadow = Color.parseColor("#141619"), funcKeyBg = Color.parseColor("#2C2F34"),
+                funcKeyPressedBg = Color.parseColor("#3F434A"), actionKeyBg = Color.parseColor("#E0E3E8"),
+                actionKeyIcon = Color.parseColor("#1A1C1E"), shiftActiveBg = Color.parseColor("#CFD4DC"),
+                shiftActiveIcon = Color.parseColor("#1A1C1E"), keyText = Color.parseColor("#F0F2F5"),
+                hintText = Color.parseColor("#A0A6B0"), toolbarIcon = Color.parseColor("#C6CBD2"),
+                toolbarActiveBg = Color.parseColor("#41454D"), popupBg = Color.parseColor("#464A52"),
+                popupHighlightBg = Color.parseColor("#E0E3E8"), popupText = Color.parseColor("#FFFFFF"),
+                divider = Color.parseColor("#34373D"), ripple = Color.argb(55, 255, 255, 255), keyBorders = keyBorders
+            )
+            else -> if (useDark) {
+                GboardPalette(
+                    mode, if (mode == MODE_AUTO) "Системная" else if (mode == MODE_DYNAMIC) "Material You" else "Тёмная", true,
+                    boardBg = Color.parseColor("#1B1B1F"), stripBg = Color.parseColor("#1B1B1F"),
+                    keyBg = Color.parseColor("#303136"), keyPressedBg = Color.parseColor("#45474F"),
+                    keyShadow = Color.parseColor("#101114"), funcKeyBg = Color.parseColor("#25262B"),
+                    funcKeyPressedBg = Color.parseColor("#383A42"), actionKeyBg = Color.parseColor("#A8C7FA"),
+                    actionKeyIcon = Color.parseColor("#062E6F"), shiftActiveBg = Color.parseColor("#D3E3FD"),
+                    shiftActiveIcon = Color.parseColor("#062E6F"), keyText = Color.parseColor("#E3E3E8"),
+                    hintText = Color.parseColor("#9AA0A6"), toolbarIcon = Color.parseColor("#C4C7C5"),
+                    toolbarActiveBg = Color.parseColor("#393B42"), popupBg = Color.parseColor("#3C4043"),
+                    popupHighlightBg = Color.parseColor("#A8C7FA"), popupText = Color.parseColor("#F1F3F4"),
+                    divider = Color.parseColor("#2F3136"), ripple = Color.argb(55, 255, 255, 255), keyBorders = keyBorders
+                )
+            } else {
+                GboardPalette(
+                    mode, if (mode == MODE_AUTO) "Системная" else if (mode == MODE_DYNAMIC) "Material You" else "Светлая", false,
+                    boardBg = Color.parseColor("#ECEFF4"), stripBg = Color.parseColor("#ECEFF4"),
+                    keyBg = Color.parseColor("#FFFFFF"), keyPressedBg = Color.parseColor("#DCE3EE"),
+                    keyShadow = Color.parseColor("#C5CBD3"), funcKeyBg = Color.parseColor("#D7DFEA"),
+                    funcKeyPressedBg = Color.parseColor("#C2CDE0"), actionKeyBg = Color.parseColor("#1A73E8"),
+                    actionKeyIcon = Color.parseColor("#FFFFFF"), shiftActiveBg = Color.parseColor("#D3E3FD"),
+                    shiftActiveIcon = Color.parseColor("#0B57D0"), keyText = Color.parseColor("#1F1F1F"),
+                    hintText = Color.parseColor("#5F6368"), toolbarIcon = Color.parseColor("#444746"),
+                    toolbarActiveBg = Color.parseColor("#D3E3FD"), popupBg = Color.parseColor("#FFFFFF"),
+                    popupHighlightBg = Color.parseColor("#1A73E8"), popupText = Color.parseColor("#1F1F1F"),
+                    divider = Color.parseColor("#D5DBE3"), ripple = Color.argb(45, 26, 115, 232), keyBorders = keyBorders
+                )
+            }
         }
     }
 
@@ -142,7 +174,7 @@ object GboardTheme {
         fun sys(resId: Int): Int = context.getColor(resId)
         return if (dark) {
             GboardPalette(
-                isDark = true,
+                MODE_DYNAMIC, "Material You", true,
                 boardBg = sys(android.R.color.system_neutral1_900),
                 stripBg = sys(android.R.color.system_neutral1_900),
                 keyBg = sys(android.R.color.system_neutral2_800),
@@ -167,7 +199,7 @@ object GboardTheme {
             )
         } else {
             GboardPalette(
-                isDark = false,
+                MODE_DYNAMIC, "Material You", false,
                 boardBg = sys(android.R.color.system_neutral2_100),
                 stripBg = sys(android.R.color.system_neutral2_100),
                 keyBg = sys(android.R.color.system_neutral1_0),
