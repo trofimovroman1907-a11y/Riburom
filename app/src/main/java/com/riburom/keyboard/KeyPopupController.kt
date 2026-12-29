@@ -6,12 +6,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.PopupWindow
 import android.widget.TextView
 import kotlin.math.max
-import kotlin.math.min
 
 class KeyPopupController(private val context: Context) {
     private var previewPopup: PopupWindow? = null
@@ -28,9 +26,9 @@ class KeyPopupController(private val context: Context) {
         get() = altPopup?.isShowing == true
 
     fun showPreview(anchor: View, label: String, palette: GboardPalette) {
-        if (label.isBlank() || isAltShowing) return
+        if (label.isBlank() || isAltShowing || !anchor.isAttachedToWindow) return
         val dm = context.resources.displayMetrics
-        val w = max(anchor.width + dp(12), dp(46))
+        val w = max(anchor.width + dp(14), dp(46))
         val h = dp(56)
 
         val tv = previewText ?: TextView(context).apply {
@@ -55,9 +53,6 @@ class KeyPopupController(private val context: Context) {
             animationStyle = 0
         }.also { previewPopup = it }
 
-        popup.width = w
-        popup.height = h
-
         val loc = IntArray(2)
         anchor.getLocationInWindow(loc)
         val x = (loc[0] + anchor.width / 2 - w / 2).coerceIn(dp(4), dm.widthPixels - w - dp(4))
@@ -67,6 +62,8 @@ class KeyPopupController(private val context: Context) {
             if (popup.isShowing) {
                 popup.update(x, y, w, h)
             } else {
+                popup.width = w
+                popup.height = h
                 popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
             }
         } catch (_: Exception) {
@@ -75,7 +72,7 @@ class KeyPopupController(private val context: Context) {
 
     fun hidePreview() {
         try {
-            previewPopup?.dismiss()
+            if (previewPopup?.isShowing == true) previewPopup?.dismiss()
         } catch (_: Exception) {
         }
     }
@@ -83,7 +80,7 @@ class KeyPopupController(private val context: Context) {
     fun showAlternatives(anchor: View, options: List<String>, palette: GboardPalette, startRawX: Float) {
         hidePreview()
         hideAlternatives()
-        if (options.isEmpty()) return
+        if (options.isEmpty() || !anchor.isAttachedToWindow) return
         currentPalette = palette
         altItems = options
         altSelectedIndex = 0
@@ -142,7 +139,7 @@ class KeyPopupController(private val context: Context) {
     fun updateAltDrag(rawX: Float) {
         if (!isAltShowing || altItems.isEmpty()) return
         val delta = ((rawX - altAnchorX) / altStepPx).toInt()
-        val idx = (delta).coerceIn(0, altItems.lastIndex)
+        val idx = delta.coerceIn(0, altItems.lastIndex)
         if (idx != altSelectedIndex) {
             updateAltSelection(idx)
         }
@@ -157,7 +154,7 @@ class KeyPopupController(private val context: Context) {
 
     fun hideAlternatives() {
         try {
-            altPopup?.dismiss()
+            if (altPopup?.isShowing == true) altPopup?.dismiss()
         } catch (_: Exception) {
         }
         altPopup = null
