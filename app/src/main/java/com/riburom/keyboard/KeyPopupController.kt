@@ -28,24 +28,24 @@ class KeyPopupController(private val context: Context) {
     fun showPreview(anchor: View, label: String, palette: GboardPalette) {
         if (label.isBlank() || isAltShowing || !anchor.isAttachedToWindow) return
         val dm = context.resources.displayMetrics
-        val w = max(anchor.width + dp(14), dp(46))
-        val h = dp(56)
+        val w = max(anchor.width + dp(14), dp(48))
+        val h = dp(58)
 
         val tv = previewText ?: TextView(context).apply {
             gravity = Gravity.CENTER
             includeFontPadding = false
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }.also { previewText = it }
 
         tv.text = label
-        tv.textSize = 26f
+        tv.textSize = 27f
         tv.setTextColor(palette.popupText)
         tv.background = GradientDrawable().apply {
             setColor(palette.popupBg)
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(14).toFloat()
             setStroke(dp(1), palette.divider)
         }
-        tv.elevation = dp(6).toFloat()
+        tv.elevation = dp(8).toFloat()
 
         val popup = previewPopup ?: PopupWindow(tv, w, h, false).apply {
             isTouchable = false
@@ -65,6 +65,7 @@ class KeyPopupController(private val context: Context) {
                 popup.width = w
                 popup.height = h
                 popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+                KeyAnimator.animatePopupIn(tv)
             }
         } catch (_: Exception) {
         }
@@ -85,8 +86,8 @@ class KeyPopupController(private val context: Context) {
         altItems = options
         altSelectedIndex = 0
         altAnchorX = startRawX
-        val cellW = dp(40)
-        val cellH = dp(44)
+        val cellW = dp(42)
+        val cellH = dp(46)
         altStepPx = cellW
 
         val container = LinearLayout(context).apply {
@@ -95,10 +96,10 @@ class KeyPopupController(private val context: Context) {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             background = GradientDrawable().apply {
                 setColor(palette.popupBg)
-                cornerRadius = dp(14).toFloat()
+                cornerRadius = dp(16).toFloat()
                 setStroke(dp(1), palette.divider)
             }
-            elevation = dp(8).toFloat()
+            elevation = dp(10).toFloat()
         }
 
         val views = mutableListOf<TextView>()
@@ -132,6 +133,7 @@ class KeyPopupController(private val context: Context) {
         altPopup = popup
         try {
             popup.showAtLocation(anchor, Gravity.NO_GRAVITY, x, y)
+            KeyAnimator.animatePopupIn(container)
         } catch (_: Exception) {
         }
     }
@@ -174,9 +176,9 @@ class KeyPopupController(private val context: Context) {
             if (i == index) {
                 tv.background = GradientDrawable().apply {
                     setColor(p.popupHighlightBg)
-                    cornerRadius = dp(10).toFloat()
+                    cornerRadius = dp(12).toFloat()
                 }
-                tv.setTextColor(if (p.isDark) Color.parseColor("#062E6F") else Color.WHITE)
+                tv.setTextColor(p.actionKeyIcon)
             } else {
                 tv.background = null
                 tv.setTextColor(p.popupText)

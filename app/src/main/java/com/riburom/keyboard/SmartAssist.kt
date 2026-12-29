@@ -1,6 +1,7 @@
 package com.riburom.keyboard
 
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
@@ -35,21 +36,23 @@ object SmartAssist {
     )
 
     private val emojiHints = mapOf(
-        "огонь" to "🔥", "fire" to "🔥", "топ" to "🔥",
-        "кот" to "🐱", "котик" to "🐱", "cat" to "🐱",
-        "собака" to "🐶", "пес" to "🐶", "dog" to "🐶",
+        "огонь" to "🔥", "fire" to "🔥", "топ" to "🔥", "имба" to "🔥",
+        "кот" to "🐱", "котик" to "🐱", "cat" to "🐱", "мяу" to "🐱",
+        "собака" to "🐶", "пес" to "🐶", "пёс" to "🐶", "dog" to "🐶",
         "люблю" to "❤️", "сердце" to "❤️", "love" to "❤️",
         "привет" to "👋", "пока" to "👋", "hello" to "👋", "hi" to "👋",
         "спасибо" to "🙏", "спс" to "🙏", "thanks" to "🙏",
-        "смех" to "😂", "ржу" to "😂", "лол" to "😂", "хах" to "😂", "lol" to "😂",
+        "смех" to "😂", "ржу" to "😂", "лол" to "😂", "хах" to "😂", "ахах" to "😂", "lol" to "😂",
         "плачу" to "😭", "грустно" to "😢", "sad" to "😢",
         "круто" to "😎", "супер" to "🤩", "класс" to "👍", "ок" to "👌", "ok" to "👌",
         "ура" to "🎉", "победа" to "🏆", "праздник" to "🥳",
-        "пицца" to "🍕", "кофе" to "☕", "чай" to "🍵", "еда" to "🍔",
+        "пицца" to "🍕", "кофе" to "☕", "чай" to "🍵", "еда" to "🍔", "торт" to "🎂",
         "снег" to "❄️", "зима" to "❄️", "солнце" to "☀️", "дождь" to "🌧️",
         "музыка" to "🎵", "игра" to "🎮", "телефон" to "📱", "код" to "💻",
         "деньги" to "💸", "время" to "⏰", "сон" to "😴", "спать" to "😴",
-        "окэй" to "👍", "да" to "✅", "нет" to "❌", "злой" to "😡"
+        "окэй" to "👍", "да" to "✅", "нет" to "❌", "злой" to "😡",
+        "шок" to "😱", "вау" to "😮", "думаю" to "🤔", "секрет" to "🤫",
+        "подарок" to "🎁", "звезда" to "⭐", "ракета" to "🚀", "молния" to "⚡"
     )
 
     private val defaultSnippets = mapOf(
@@ -62,6 +65,41 @@ object SmartAssist {
         "сдр" to "С днём рождения! 🎉",
         "omw" to "On my way!"
     )
+
+    val defaultQuickPhrases = listOf(
+        "Привет! Как дела? 👋",
+        "Скоро буду 👍",
+        "Секунду, сейчас гляну",
+        "Спасибо большое! 🙏",
+        "Ок, договорились 👌",
+        "Не могу сейчас говорить",
+        "Скинь, пожалуйста",
+        "Понял, принято ✅",
+        "Напиши, как освободишься",
+        "Удачи! 🔥"
+    )
+
+    fun getQuickPhrases(prefs: SharedPreferences): List<String> {
+        val raw = prefs.getString("quick_phrases", null)
+        if (raw.isNullOrBlank()) return defaultQuickPhrases
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty()) list.add(s)
+            }
+            if (list.isEmpty()) defaultQuickPhrases else list
+        } catch (_: Exception) {
+            defaultQuickPhrases
+        }
+    }
+
+    fun saveQuickPhrases(prefs: SharedPreferences, phrases: List<String>) {
+        val arr = JSONArray()
+        phrases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { arr.put(it) }
+        prefs.edit().putString("quick_phrases", arr.toString()).apply()
+    }
 
     fun getSnippets(prefs: SharedPreferences): Map<String, String> {
         val raw = prefs.getString("text_snippets", null)
