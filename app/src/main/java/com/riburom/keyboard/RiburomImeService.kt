@@ -40,7 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks {
 
-    private enum class Panel { LETTERS, SYMBOLS, EMOJI, CLIPBOARD, TEXT_EDIT }
+    private enum class Panel { LETTERS, SYMBOLS, EMOJI, CLIPBOARD, TEXT_EDIT, PHRASES }
     private enum class KeyTone { LETTER, FUNCTION, ACTION }
     private enum class OneHanded { OFF, RIGHT, LEFT }
 
@@ -178,7 +178,8 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
     override fun currentPalette(): GboardPalette = palette
     override fun popupController(): KeyPopupController = popups
     override fun isKeyPreviewEnabled(): Boolean = prefs.getBoolean("key_preview", true)
-    override fun longPressDelayMs(): Long = prefs.getInt("long_press_ms", 280).toLong().coerceIn(160L, 600L)
+    override fun longPressDelayMs(): Long = prefs.getInt("long_press_ms", 260).toLong().coerceIn(150L, 600L)
+    override fun animationStyle(): String = prefs.getString("anim_style", KeyAnimator.STYLE_SPRING) ?: KeyAnimator.STYLE_SPRING
     override fun performKeyFeedback(heavy: Boolean) {
         vibrate(if (heavy) 14L else 8L)
         if (prefs.getBoolean("sound_on_keypress", false)) {
@@ -304,7 +305,6 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         val word = currentWord()
         lastDeletedSwipeText = null
 
-        // 1) Inline math check (e.g. 25*4 -> = 100)
         val mathAns = SmartAssist.evalInlineMath(rawToken)
         if (mathAns != null) {
             forceToolbar = false
@@ -327,17 +327,14 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         forceToolbar = false
         val list = mutableListOf<SuggestionItem>()
 
-        // 2) Text snippet match
         SmartAssist.matchSnippet(word, prefs)?.let { expanded ->
             list.add(SuggestionItem(expanded, expanded, replaceToken = true, appendSpace = true))
         }
 
-        // 3) Emoji suggestion for typed word
         SmartAssist.emojiForWord(word, prefs)?.let { emo ->
             list.add(SuggestionItem(emo, emo, replaceToken = false, appendSpace = true))
         }
 
-        // 4) Offline dictionary + user words + 1-edit typo fix
         val dict = KeyMaps.suggest(word, language, prefs)
         for (w in dict) {
             if (list.size >= 3) break
@@ -426,7 +423,6 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
             val token = if (item.isMath) currentRawToken() else currentWord()
             if (token.isNotBlank()) conn.deleteSurroundingText(token.length, 0)
         } else if (item.display.length <= 2 && !item.display[0].isLetterOrDigit()) {
-            // Emoji suggestion after word: add space before emoji if needed
             val before = conn.getTextBeforeCursor(1, 0)?.toString().orEmpty()
             if (before.isNotEmpty() && !before[0].isWhitespace()) conn.commitText(" ", 1)
         }
@@ -526,18 +522,20 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         translateStatusTv = null
         translateApplyBtn = null
 
+        val boardBgDrawable = GboardTheme.boardDrawable(palette)
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(palette.boardBg)
+            background = boardBgDrawable.constantState?.newDrawable() ?: boardBgDrawable
             clipChildren = false
             clipToPadding = false
         }
 
+        val bottomPad = dp(prefs.getInt("bottom_padding_dp", 6).coerceIn(0, 28))
         val board = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(2), dp(2), dp(2), dp(6))
-            setBackgroundColor(palette.boardBg)
+            setPadding(dp(2), dp(2), dp(2), bottomPad)
+            background = boardBgDrawable.constantState?.newDrawable() ?: boardBgDrawable
             clipChildren = false
             clipToPadding = false
         }
@@ -555,6 +553,7 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
                 Panel.EMOJI -> buildEmojiPanel(board)
                 Panel.CLIPBOARD -> buildClipboardPanel(board)
                 Panel.TEXT_EDIT -> buildTextEditPanel(board)
+                Panel.PHRASES -> buildPhrasesPanel(board)
             }
         }
 
@@ -571,9 +570,45 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
                 outer.addView(sidePanel, LinearLayout.LayoutParams(sideW, -1))
             }
         }
+        KeyAnimator.animatePanelIn(board, animationStyle())
         refreshTopStrip()
         if (translateBarOpen) scheduleLiveTranslateIfOpen()
         return outer
+    }
+
+    private fun buildPhrasesPanel(root: LinearLayout) {
+        val phrases = SmartAssist.getQuickPhrases(prefs)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        phrases.forEach { phrase ->
+            val tv = TextView(this).apply {
+                text = phrase
+                textSize = 14f
+                setTextColor(palette.keyText)
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = GboardTheme.keyDrawable(palette.keyBg, palette.keyShadow, palette.ripple, keyRadiusPx(), borderPx(), true)
+                setOnClickListener {
+                    performKeyFeedback(false)
+                    currentInputConnection?.commitText(phrase, 1)
+                    panel = Panel.LETTERS
+                    rebuildKeyboard()
+                }
+            }
+            list.addView(tv, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(2), dp(3), dp(2), dp(3)) })
+        }
+        val panelH = dp(keyHeight() * 3 + 38)
+        root.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(-1, panelH))
+
+        val grid = createKeyGrid()
+        val bottom = row()
+        val abc = makeSimpleKeyView("АБВ", KeyTone.FUNCTION, 14f, isPill = true)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(abc, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { panel = Panel.LETTERS; rebuildKeyboard() }))
+        val editBtn = makeSimpleKeyView("Настроить", KeyTone.FUNCTION, 13f)
+        grid.registerTarget(MultiTouchKeyGrid.KeyTarget(editBtn, MultiTouchKeyGrid.KeyKind.SIMPLE, onTap = { openSettings() }))
+        bottom.addView(abc, keyParams(1.4f))
+        bottom.addView(editBtn, keyParams(2.2f))
+        bottom.addView(makeBackspaceKey(grid), keyParams(1.4f))
+        grid.addView(bottom, rowParams())
+        root.addView(grid, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun buildTranslateBar(): View {
@@ -806,6 +841,10 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         }, toolbarItemParams())
         toolbar.addView(toolbarIcon(R.drawable.ic_one_handed, "Одной рукой", oneHanded != OneHanded.OFF) {
             oneHanded = if (oneHanded == OneHanded.OFF) OneHanded.RIGHT else OneHanded.OFF
+            rebuildKeyboard()
+        }, toolbarItemParams())
+        toolbar.addView(toolbarIcon(R.drawable.ic_more, "Фразы", panel == Panel.PHRASES) {
+            panel = if (panel == Panel.PHRASES) Panel.LETTERS else Panel.PHRASES
             rebuildKeyboard()
         }, toolbarItemParams())
         toolbar.addView(toolbarIcon(R.drawable.ic_settings, "Настройки", false) { openSettings() }, toolbarItemParams())
@@ -1045,7 +1084,7 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
                 gravity = Gravity.CENTER
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(tc)
-                background = GboardTheme.keyDrawable(bg, palette.keyShadow, palette.ripple, dp(8).toFloat(), dp(1), true)
+                background = GboardTheme.keyDrawable(bg, palette.keyShadow, palette.ripple, keyRadiusPx(), borderPx(), true)
                 setOnClickListener { performKeyFeedback(false); onTap() }
             }
         }
@@ -1198,7 +1237,7 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
                 val card = row().apply {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(10), dp(6), dp(6), dp(6))
-                    background = GboardTheme.keyDrawable(palette.keyBg, palette.keyShadow, palette.ripple, dp(12).toFloat(), dp(1), true)
+                    background = GboardTheme.keyDrawable(palette.keyBg, palette.keyShadow, palette.ripple, keyRadiusPx(), borderPx(), true)
                 }
                 val preview = TextView(this).apply {
                     text = value.replace("\n", " ").take(140)
@@ -1252,12 +1291,13 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
 
     private fun makeLetterKey(grid: MultiTouchKeyGrid, spec: KeySpec): View {
         val container = FrameLayout(this).apply { background = keyBg(KeyTone.LETTER) }
+        val boldKeys = prefs.getBoolean("bold_keys", false)
         val mainTv = TextView(this).apply {
             text = displayLetter(spec.label)
-            textSize = if (language == "ru") 20.5f else 22f
+            textSize = keyFontSize(if (language == "ru") 20.5f else 22f)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            typeface = Typeface.create(if (boldKeys) "sans-serif-medium" else "sans-serif", if (boldKeys) Typeface.BOLD else Typeface.NORMAL)
             setTextColor(palette.keyText)
         }
         container.addView(mainTv, FrameLayout.LayoutParams(-1, -1))
@@ -1378,8 +1418,8 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
             if (active) palette.shiftActiveBg else palette.funcKeyBg,
             palette.keyShadow,
             palette.ripple,
-            dp(8).toFloat(),
-            if (palette.keyBorders) dp(1) else 0,
+            keyRadiusPx(),
+            borderPx(),
             true
         )
     }
@@ -1418,8 +1458,8 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
                 palette.actionKeyBg,
                 palette.keyShadow,
                 palette.ripple,
-                dp(24).toFloat(),
-                if (palette.keyBorders) dp(1) else 0,
+                (keyRadiusPx() + dp(14)).coerceAtMost(dp(26).toFloat()),
+                borderPx(),
                 true
             )
         }
@@ -1493,17 +1533,24 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
     private fun makeSimpleKeyView(label: String, tone: KeyTone, size: Float, isPill: Boolean = false): TextView {
         return TextView(this).apply {
             text = label
-            textSize = size
+            textSize = keyFontSize(size)
             gravity = Gravity.CENTER
             maxLines = 1
             includeFontPadding = false
             typeface = Typeface.create(if (tone == KeyTone.LETTER) "sans-serif" else "sans-serif-medium", Typeface.NORMAL)
             setTextColor(if (tone == KeyTone.ACTION) palette.actionKeyIcon else palette.keyText)
-            background = keyBg(tone, if (isPill) dp(22).toFloat() else dp(7).toFloat())
+            background = keyBg(tone, if (isPill) dp(22).toFloat() else keyRadiusPx())
         }
     }
 
-    private fun keyBg(tone: KeyTone, radiusPx: Float = dp(7).toFloat()) = GboardTheme.keyDrawable(
+    private fun keyRadiusPx(): Float = dp(prefs.getInt("key_radius_dp", 8).coerceIn(2, 22)).toFloat()
+    private fun borderPx(): Int = if (palette.keyBorders) dp(1) else 0
+    private fun keyFontSize(baseSp: Float): Float {
+        val scale = prefs.getInt("font_scale", 100).coerceIn(85, 125) / 100f
+        return baseSp * scale
+    }
+
+    private fun keyBg(tone: KeyTone, radiusPx: Float = keyRadiusPx()) = GboardTheme.keyDrawable(
         bgColor = when (tone) {
             KeyTone.LETTER -> palette.keyBg
             KeyTone.FUNCTION -> palette.funcKeyBg
@@ -1512,7 +1559,7 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         shadowColor = palette.keyShadow,
         rippleColor = palette.ripple,
         radiusPx = radiusPx,
-        shadowPx = if (palette.keyBorders) dp(1) else 0,
+        shadowPx = borderPx(),
         showSurface = palette.keyBorders || tone != KeyTone.LETTER
     )
 
@@ -1554,7 +1601,6 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
 
     private fun commit(value: String) {
         val conn = currentInputConnection ?: return
-        // Smart punctuation: remove extra space before , . ! ? : ;
         if (prefs.getBoolean("smart_punct", true) && value in listOf(",", ".", "!", "?", ":", ";")) {
             val before = conn.getTextBeforeCursor(2, 0)?.toString().orEmpty()
             if (before.length == 2 && before[1] == ' ' && before[0].isLetterOrDigit()) {
@@ -1686,7 +1732,7 @@ class RiburomImeService : InputMethodService(), MultiTouchKeyGrid.HostCallbacks 
         } catch (_: Exception) {}
     }
 
-    private fun keyHeight() = prefs.getInt("key_height", 47).coerceIn(40, 58)
+    private fun keyHeight() = prefs.getInt("key_height", 49).coerceIn(40, 62)
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private fun rebuildKeyboard() { setInputView(buildKeyboard()) }
