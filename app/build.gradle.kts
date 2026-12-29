@@ -11,8 +11,8 @@ android {
         applicationId = "com.riburom.keyboard"
         minSdk = 23
         targetSdk = 35
-        versionCode = 6
-        versionName = "4.0.0"
+        versionCode = 7
+        versionName = "5.0.0"
     }
 
     compileOptions {

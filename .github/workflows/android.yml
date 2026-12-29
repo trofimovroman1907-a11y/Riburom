@@ -36,7 +36,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Riburom-4.0.0-apk
+          name: Riburom-5.0.0-apk
           path: app/build/outputs/apk/debug/Riburom.apk
           if-no-files-found: error
           retention-days: 30
@@ -45,11 +45,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view riburom-v4.0.0 >/dev/null 2>&1; then
-            gh release upload riburom-v4.0.0 app/build/outputs/apk/debug/Riburom.apk --clobber
+          if gh release view riburom-v5.0.0 >/dev/null 2>&1; then
+            gh release upload riburom-v5.0.0 app/build/outputs/apk/debug/Riburom.apk --clobber
           else
-            gh release create riburom-v4.0.0 app/build/outputs/apk/debug/Riburom.apk \
-              --title "Riburom 4.0.0 — Multi-Touch & Google Translate" \
-              --notes "Riburom 4.0.0: true multi-touch rollover engine (no dropped letters, zero dead zones, chorded Shift), free unlimited Google Translate live bar with mirrors & MyMemory fallback, Gboard-style categorized settings with theme preview gallery, next-word prediction, emoji suggestions, inline calculator, custom text snippets, kaomoji, sound & haptic strength controls." \
+            gh release create riburom-v5.0.0 app/build/outputs/apk/debug/Riburom.apk \
+              --title "Riburom 5.0.0 — Hybrid Gboard + Yandex" \
+              --notes "Riburom 5.0.0: hybrid Gboard + Yandex experience, 12 vibrant themes with gradients (Yandex Sun default), spring key & popup animations, customizable radius/font/bold/padding, quick phrases panel, free Google Translate bar, multi-touch rollover engine." \
               --latest
           fi

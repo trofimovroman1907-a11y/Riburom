@@ -28,7 +28,7 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private enum class Screen { HOME, THEME, PREFS, GESTURES, SMART, SNIPPETS, TRANSLATE, DATA }
+    private enum class Screen { HOME, THEME, PREFS, GESTURES, SMART, SNIPPETS, PHRASES, TRANSLATE, DATA }
 
     private val prefs by lazy { getSharedPreferences("riburom", Context.MODE_PRIVATE) }
     private lateinit var palette: GboardPalette
@@ -106,6 +106,7 @@ class MainActivity : Activity() {
             Screen.GESTURES -> renderGestures(body)
             Screen.SMART -> renderSmart(body)
             Screen.SNIPPETS -> renderSnippets(body)
+            Screen.PHRASES -> renderPhrases(body)
             Screen.TRANSLATE -> renderTranslate(body)
             Screen.DATA -> renderData(body)
         }
@@ -142,18 +143,19 @@ class MainActivity : Activity() {
         }
         val title = when (screen) {
             Screen.HOME -> "Настройки"
-            Screen.THEME -> "Тема"
+            Screen.THEME -> "Тема и анимации"
             Screen.PREFS -> "Настройки ввода"
             Screen.GESTURES -> "Жесты и клавиши"
             Screen.SMART -> "Умный ввод"
             Screen.SNIPPETS -> "Сокращения"
+            Screen.PHRASES -> "Быстрые фразы"
             Screen.TRANSLATE -> "Google Переводчик"
             Screen.DATA -> "Данные и сброс"
         }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(label(title, if (screen == Screen.HOME) 28f else 22f, true, ink))
         if (screen == Screen.HOME) {
-            titleCol.addView(label("Riburom 4.0.0 • Gboard Edition", 12.5f, false, subInk))
+            titleCol.addView(label("Riburom 5.0.0 • Hybrid Gboard + Яндекс", 12.5f, false, subInk))
         }
         bar.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
         return bar
@@ -171,7 +173,7 @@ class MainActivity : Activity() {
         setup.addView(btnRow)
 
         val testInput = EditText(this).apply {
-            hint = "Попробуй печатать двумя пальцами здесь…"
+            hint = "Проверь анимацию, мультитач и фразы здесь…"
             setHintTextColor(subInk)
             setTextColor(ink)
             textSize = 14f
@@ -183,20 +185,28 @@ class MainActivity : Activity() {
 
         val menuCard = card(padV = 6)
         val currentThemeName = palette.title
+        val animLabel = when (prefs.getString("anim_style", KeyAnimator.STYLE_SPRING)) {
+            KeyAnimator.STYLE_OFF -> "Без анимации"
+            KeyAnimator.STYLE_SUBTLE -> "Плавная"
+            else -> "Пружина"
+        }
         val langName = if ((prefs.getString("last_lang", "ru") ?: "ru") == "ru") "Русский / English" else "English / Русский"
         val srcTitle = TranslatorEngine.findByCode(prefs.getString("tr_src", "auto") ?: "auto").name
         val dstTitle = TranslatorEngine.findByCode(prefs.getString("tr_dst", "en") ?: "en").name
         val snippetCount = SmartAssist.getSnippets(prefs).size
+        val phraseCount = SmartAssist.getQuickPhrases(prefs).size
 
-        menuCard.addView(menuRow(R.drawable.ic_palette, "Тема", currentThemeName) { screen = Screen.THEME; render() })
+        menuCard.addView(menuRow(R.drawable.ic_palette, "Тема и анимации", "$currentThemeName • $animLabel") { screen = Screen.THEME; render() })
         menuCard.addView(hairline())
-        menuCard.addView(menuRow(R.drawable.ic_tune, "Настройки ввода", "Цифры, высота, звук, вибрация") { screen = Screen.PREFS; render() })
+        menuCard.addView(menuRow(R.drawable.ic_tune, "Настройки ввода", "Высота, скругление, шрифт, звук") { screen = Screen.PREFS; render() })
         menuCard.addView(hairline())
-        menuCard.addView(menuRow(R.drawable.ic_gesture, "Жесты и клавиши", "Свайп ⌫, курсор, долгое нажатие") { screen = Screen.GESTURES; render() })
+        menuCard.addView(menuRow(R.drawable.ic_gesture, "Жесты и клавиши", "Свайп ⌫, курсор, мультитач") { screen = Screen.GESTURES; render() })
         menuCard.addView(hairline())
         menuCard.addView(menuRow(R.drawable.ic_spellcheck, "Умный ввод", "Подсказки, эмодзи, калькулятор") { screen = Screen.SMART; render() })
         menuCard.addView(hairline())
-        menuCard.addView(menuRow(R.drawable.ic_language, "Сокращения", "$snippetCount шт. • напр. спс → спасибо") { screen = Screen.SNIPPETS; render() })
+        menuCard.addView(menuRow(R.drawable.ic_more, "Быстрые фразы", "$phraseCount фраз • панель как в Яндексе") { screen = Screen.PHRASES; render() })
+        menuCard.addView(hairline())
+        menuCard.addView(menuRow(R.drawable.ic_language, "Сокращения", "$snippetCount шт. • спс → спасибо") { screen = Screen.SNIPPETS; render() })
         menuCard.addView(hairline())
         menuCard.addView(menuRow(R.drawable.ic_translate, "Google Переводчик", "$srcTitle → $dstTitle • бесплатно") { screen = Screen.TRANSLATE; render() })
         menuCard.addView(hairline())
@@ -205,16 +215,39 @@ class MainActivity : Activity() {
     }
 
     private fun renderThemes(body: LinearLayout) {
-        val currentMode = prefs.getString("theme_mode", null)
-            ?: if (prefs.getBoolean("dark_theme", false)) GboardTheme.MODE_DARK else GboardTheme.MODE_DYNAMIC
+        val currentMode = prefs.getString("theme_mode", null) ?: GboardTheme.MODE_YANDEX
         val borders = prefs.getBoolean("key_borders", true)
 
-        val gridCard = card()
-        gridCard.addView(label("Выбери стиль клавиатуры", 14f, true, ink))
-        gridCard.addView(label("Material You подхватывает цвета обоев на Android 12+", 12.5f, false, subInk))
+        val animCard = card()
+        animCard.addView(label("Анимация клавиш и панелей", 14f, true, ink))
+        val animRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        val currentAnim = prefs.getString("anim_style", KeyAnimator.STYLE_SPRING) ?: KeyAnimator.STYLE_SPRING
+        listOf(
+            KeyAnimator.STYLE_SPRING to "Пружина",
+            KeyAnimator.STYLE_SUBTLE to "Плавная",
+            KeyAnimator.STYLE_OFF to "Выкл"
+        ).forEachIndexed { idx, (id, title) ->
+            val active = currentAnim == id
+            val pill = button(title, if (active) accent else chipBg, if (active) accentText else ink) {
+                prefs.edit().putString("anim_style", id).apply()
+                render()
+            }
+            pill.layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                if (idx > 0) leftMargin = dp(6)
+            }
+            animRow.addView(pill)
+        }
+        animCard.addView(animRow)
+        body.addView(animCard)
 
-        val themes = GboardTheme.allThemeIds
-        themes.chunked(2).forEach { pair ->
+        val gridCard = card()
+        gridCard.addView(label("12 тем (Яндекс + Gboard)", 14f, true, ink))
+        gridCard.addView(label("Яркие светлые, градиенты, Material You и тёмные", 12.5f, false, subInk))
+
+        GboardTheme.allThemeIds.chunked(2).forEach { pair ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
@@ -233,9 +266,9 @@ class MainActivity : Activity() {
         body.addView(gridCard)
 
         val opts = card()
-        opts.addView(toggleRow("Границы клавиш", "Рамки и тени как в Gboard", "key_borders", true) { render() })
+        opts.addView(toggleRow("Границы клавиш", "Рамки и тени", "key_borders", true) { render() })
         opts.addView(hairline())
-        opts.addView(toggleRow("Всплывающие клавиши", "Превью буквы над пальцем", "key_preview", true))
+        opts.addView(toggleRow("Всплывающие клавиши", "Анимированное превью над пальцем", "key_preview", true))
         opts.addView(hairline())
         opts.addView(toggleRow("Подсказки символов", "Цифры и знаки в углу клавиш", "show_hints", true))
         body.addView(opts)
@@ -247,7 +280,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = GradientDrawable().apply {
-                setColor(p.boardBg)
+                if (p.boardBg == p.boardBgEnd) setColor(p.boardBg)
+                else {
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    colors = intArrayOf(p.boardBg, p.boardBgEnd)
+                }
                 cornerRadius = dp(16).toFloat()
                 setStroke(dp(if (selected) 2 else 1), if (selected) accent else dividerColor)
             }
@@ -260,7 +297,6 @@ class MainActivity : Activity() {
             }
         }
 
-        // Mini keyboard illustration
         fun miniRow(counts: Int, hasAction: Boolean = false) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -307,7 +343,15 @@ class MainActivity : Activity() {
         val layoutCard = card()
         layoutCard.addView(toggleRow("Цифровой ряд сверху", "Отдельная строка 1–0 над буквами", "number_row", false))
         layoutCard.addView(hairline())
-        layoutCard.addView(sliderRow("Высота клавиш", "key_height", 40, 58, 47, "dp"))
+        layoutCard.addView(toggleRow("Жирный шрифт клавиш", "Чёткие буквы как в Яндексе", "bold_keys", false))
+        layoutCard.addView(hairline())
+        layoutCard.addView(sliderRow("Высота клавиш", "key_height", 40, 62, 49, "dp"))
+        layoutCard.addView(hairline())
+        layoutCard.addView(sliderRow("Скругление клавиш", "key_radius_dp", 2, 22, 8, "dp"))
+        layoutCard.addView(hairline())
+        layoutCard.addView(sliderRow("Размер шрифта", "font_scale", 85, 125, 100, "%", step = 5))
+        layoutCard.addView(hairline())
+        layoutCard.addView(sliderRow("Отступ снизу", "bottom_padding_dp", 0, 28, 6, "dp"))
         body.addView(layoutCard)
 
         val fbCard = card()
@@ -317,104 +361,115 @@ class MainActivity : Activity() {
         fbCard.addView(hairline())
         fbCard.addView(toggleRow("Звук нажатия клавиш", "Системный клик при печати", "sound_on_keypress", false))
         body.addView(fbCard)
-
-        val test = card()
-        test.addView(label("Быстрая проверка", 14f, true, ink))
-        test.addView(EditText(this).apply {
-            hint = "Проверь высоту, вибрацию и звук здесь…"
-            setHintTextColor(subInk)
-            setTextColor(ink)
-            textSize = 14f
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = rounded(chipBg, 14)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        body.addView(test)
     }
 
     private fun renderGestures(body: LinearLayout) {
         val c = card()
-        c.addView(toggleRow("Удаление слов свайпом", "Потяни влево от ⌫ для удаления слов с откатом", "swipe_delete", true))
+        c.addView(toggleRow("Удаление слов свайпом", "Свайп влево от ⌫ с откатом", "swipe_delete", true))
         c.addView(hairline())
-        c.addView(toggleRow("Курсор свайпом по пробелу", "Води пальцем по пробелу влево и вправо", "space_cursor", true))
+        c.addView(toggleRow("Курсор свайпом по пробелу", "Води пальцем по пробелу", "space_cursor", true))
         c.addView(hairline())
-        c.addView(sliderRow("Задержка долгого нажатия", "long_press_ms", 160, 600, 280, "мс", step = 10))
+        c.addView(sliderRow("Задержка долгого нажатия", "long_press_ms", 150, 600, 260, "мс", step = 10))
         body.addView(c)
-
-        val tips = card()
-        tips.addView(label("Мультитач и быстрая печать", 14f, true, ink))
-        tips.addView(label(
-            "• Можно зажимать Shift одним пальцем и печатать заглавными вторым.\n" +
-            "• При быстром нажатии двумя пальцами первая буква фиксируется сразу при касании второй — буквы не теряются.\n" +
-            "• Удержание пробела переключает язык, удержание глобуса открывает выбор клавиатур.",
-            13f, false, subInk
-        ))
-        body.addView(tips)
     }
 
     private fun renderSmart(body: LinearLayout) {
         val c = card()
-        c.addView(toggleRow("Подсказки и автоисправление", "Словарь + правка опечаток в 1 букву", "show_suggestions", true))
+        c.addView(toggleRow("Подсказки и автоисправление", "Словарь + правка опечаток", "show_suggestions", true))
         c.addView(hairline())
-        c.addView(toggleRow("Предсказание следующего слова", "Обучается на твоих частых парах слов", "next_word_predict", true))
+        c.addView(toggleRow("Предсказание следующего слова", "Обучается на парах слов", "next_word_predict", true))
         c.addView(hairline())
-        c.addView(toggleRow("Подсказки эмодзи", "Пишешь «огонь» → в полосе появится 🔥", "emoji_suggestions", true))
+        c.addView(toggleRow("Подсказки эмодзи", "Пишешь «огонь» → 🔥", "emoji_suggestions", true))
         c.addView(hairline())
-        c.addView(toggleRow("Автозаглавная буква", "Заглавная в начале предложения", "auto_caps", true))
+        c.addView(toggleRow("Автозаглавная буква", "Заглавная в начале фразы", "auto_caps", true))
         c.addView(hairline())
-        c.addView(toggleRow("Умная пунктуация", "Убирает лишний пробел перед , . ! ?", "smart_punct", true))
+        c.addView(toggleRow("Умная пунктуация", "Убирает лишний пробел перед знаками", "smart_punct", true))
         c.addView(hairline())
-        c.addView(toggleRow("Точка двойным пробелом", "Быстрый ввод точки в конце фразы", "double_space_period", true))
+        c.addView(toggleRow("Точка двойным пробелом", "Быстрая точка в конце", "double_space_period", true))
         c.addView(hairline())
-        c.addView(toggleRow("Текстовые сокращения", "Напр. «спс» → «спасибо» в подсказках", "snippets_enabled", true))
+        c.addView(toggleRow("Текстовые сокращения", "спс → спасибо в подсказках", "snippets_enabled", true))
         body.addView(c)
+    }
 
-        val calcTip = card()
-        calcTip.addView(label("Встроенный мини-калькулятор", 14f, true, ink))
-        calcTip.addView(label("Просто напиши пример вроде 25*4 или (120+80)/4 — в верхней полосе сразу появится ответ «= 100», жми чтобы заменить.", 13f, false, subInk))
-        body.addView(calcTip)
+    private fun renderPhrases(body: LinearLayout) {
+        val top = card()
+        top.addView(label("Панель быстрых фраз", 14f, true, ink))
+        top.addView(label("Открывается иконкой «•••» на верхней панели клавиатуры.", 12.5f, false, subInk))
+        top.addView(button("+ Добавить фразу", accent, accentText) {
+            val et = EditText(this).apply { hint = "Напр. Буду через 5 минут" }
+            AlertDialog.Builder(this)
+                .setTitle("Новая фраза")
+                .setView(et)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Добавить") { _, _ ->
+                    val txt = et.text.toString().trim()
+                    if (txt.isNotEmpty()) {
+                        SmartAssist.saveQuickPhrases(prefs, SmartAssist.getQuickPhrases(prefs) + txt)
+                        render()
+                    }
+                }.show()
+        })
+        body.addView(top)
+
+        val phrases = SmartAssist.getQuickPhrases(prefs)
+        val list = card(padV = 6)
+        phrases.forEachIndexed { idx, phrase ->
+            if (idx > 0) list.addView(hairline())
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+            }
+            row.addView(label(phrase, 14f, false, ink), LinearLayout.LayoutParams(0, -2, 1f))
+            val del = TextView(this).apply {
+                text = "×"
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(subInk)
+                setOnClickListener {
+                    SmartAssist.saveQuickPhrases(prefs, phrases.filterNot { it == phrase })
+                    render()
+                }
+            }
+            row.addView(del, LinearLayout.LayoutParams(dp(40), dp(40)))
+            list.addView(row)
+        }
+        body.addView(list)
     }
 
     private fun renderSnippets(body: LinearLayout) {
         val topCard = card()
         topCard.addView(label("Быстрые сокращения", 14f, true, ink))
-        topCard.addView(label("Пишешь короткий триггер — в верхней полосе появляется полная фраза.", 12.5f, false, subInk))
         topCard.addView(button("+ Добавить сокращение", accent, accentText) { showAddSnippetDialog() })
         body.addView(topCard)
 
         val map = SmartAssist.getSnippets(prefs)
         val listCard = card(padV = 6)
-        if (map.isEmpty()) {
-            listCard.addView(label("Список пуст", 13.5f, false, subInk).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, dp(16), 0, dp(16))
-            })
-        } else {
-            map.entries.forEachIndexed { idx, (k, v) ->
-                if (idx > 0) listCard.addView(hairline())
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(4), dp(10), dp(4), dp(10))
-                }
-                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                col.addView(label(k, 15f, true, accent))
-                col.addView(label(v, 13.5f, false, ink))
-                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-                val del = TextView(this).apply {
-                    text = "×"
-                    textSize = 22f
-                    gravity = Gravity.CENTER
-                    setTextColor(subInk)
-                    setOnClickListener {
-                        val copy = LinkedHashMap(map)
-                        copy.remove(k)
-                        SmartAssist.saveSnippets(prefs, copy)
-                        render()
-                    }
-                }
-                row.addView(del, LinearLayout.LayoutParams(dp(40), dp(40)))
-                listCard.addView(row)
+        map.entries.forEachIndexed { idx, (k, v) ->
+            if (idx > 0) listCard.addView(hairline())
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(10), dp(4), dp(10))
             }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(label(k, 15f, true, accent))
+            col.addView(label(v, 13.5f, false, ink))
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            val del = TextView(this).apply {
+                text = "×"
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(subInk)
+                setOnClickListener {
+                    val copy = LinkedHashMap(map)
+                    copy.remove(k)
+                    SmartAssist.saveSnippets(prefs, copy)
+                    render()
+                }
+            }
+            row.addView(del, LinearLayout.LayoutParams(dp(40), dp(40)))
+            listCard.addView(row)
         }
         body.addView(listCard)
     }
@@ -444,14 +499,13 @@ class MainActivity : Activity() {
                 } else {
                     Toast.makeText(this, "Заполни оба поля", Toast.LENGTH_SHORT).show()
                 }
-            }
-            .show()
+            }.show()
     }
 
     private fun renderTranslate(body: LinearLayout) {
         val info = card()
         info.addView(label("Бесплатный Google Переводчик", 15f, true, ink))
-        info.addView(label("Работает напрямую без API-ключей и регистраций. Если основной сервер недоступен, автоматически включается резервное зеркало Google и MyMemory.", 13f, false, subInk))
+        info.addView(label("Без API-ключей и лимитов, с резервным зеркалом и MyMemory.", 13f, false, subInk))
         body.addView(info)
 
         val langCard = card()
@@ -472,11 +526,6 @@ class MainActivity : Activity() {
             }
         })
         body.addView(langCard)
-
-        val tip = card()
-        tip.addView(label("Как пользоваться", 14f, true, ink))
-        tip.addView(label("Нажми иконку перевода на верхней панели клавиатуры — откроется живая строка перевода прямо над клавишами. Пиши текст или выдели сообщение, затем жми «Заменить».", 13f, false, subInk))
-        body.addView(tip)
     }
 
     private fun showLangPicker(title: String, list: List<TranslateLang>, current: String, onPick: (String) -> Unit) {
@@ -489,8 +538,6 @@ class MainActivity : Activity() {
 
     private fun renderData(body: LinearLayout) {
         val c = card()
-        c.addView(label("Приватность", 15f, true, ink))
-        c.addView(label("История буфера обмена, выученные слова и пары слов хранятся только на этом устройстве. В полях паролей буфер, подсказки и переводчик автоматически отключаются.", 13f, false, subInk))
         c.addView(button("Очистить буфер обмена", chipBg, ink) {
             prefs.edit().remove("clipboard_history").remove("clipboard_pinned").apply()
             Toast.makeText(this, "Буфер очищен", Toast.LENGTH_SHORT).show()
@@ -515,9 +562,7 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(12), dp(4), dp(12))
             setOnClickListener { onClick() }
         }
-        val iconWrap = FrameLayout(this).apply {
-            background = rounded(chipBg, 14)
-        }
+        val iconWrap = FrameLayout(this).apply { background = rounded(chipBg, 14) }
         val iv = ImageView(this).apply {
             setImageResource(iconRes)
             imageTintList = ColorStateList.valueOf(accent)
