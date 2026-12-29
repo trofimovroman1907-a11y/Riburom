@@ -21,30 +21,30 @@ object KeyMaps {
         KeySpec("ш", "8", listOf("8")),
         KeySpec("щ", "9", listOf("9")),
         KeySpec("з", "0", listOf("0")),
-        KeySpec("х", null, listOf("ъ"))
+        KeySpec("х", "ъ", listOf("ъ", "{", "["))
     )
 
     val ruRow2 = listOf(
         KeySpec("ф", "@", listOf("@")),
         KeySpec("ы", "#", listOf("#")),
-        KeySpec("в", "₽", listOf("₽", "$")),
+        KeySpec("в", "₽", listOf("₽", "$", "€")),
         KeySpec("а", "_", listOf("_")),
         KeySpec("п", "&", listOf("&")),
-        KeySpec("р", "-", listOf("-", "—")),
-        KeySpec("о", "+", listOf("+")),
-        KeySpec("л", "(", listOf("(")),
-        KeySpec("д", ")", listOf(")")),
-        KeySpec("ж", "/", listOf("/")),
+        KeySpec("р", "-", listOf("-", "—", "–")),
+        KeySpec("о", "+", listOf("+", "=")),
+        KeySpec("л", "(", listOf("(", "[")),
+        KeySpec("д", ")", listOf(")", "]")),
+        KeySpec("ж", "/", listOf("/", "\\")),
         KeySpec("э", "\"", listOf("\"", "«", "»"))
     )
 
     val ruRow3 = listOf(
         KeySpec("я", "*", listOf("*")),
-        KeySpec("ч", "'", listOf("'")),
+        KeySpec("ч", "'", listOf("'", "`")),
         KeySpec("с", ":", listOf(":")),
         KeySpec("м", ";", listOf(";")),
-        KeySpec("и", "!", listOf("!")),
-        KeySpec("т", "?", listOf("?")),
+        KeySpec("и", "!", listOf("!", "¡")),
+        KeySpec("т", "?", listOf("?", "¿")),
         KeySpec("ь", "ъ", listOf("ъ")),
         KeySpec("б", "«", listOf("«", "<")),
         KeySpec("ю", "»", listOf("»", ">"))
@@ -66,13 +66,13 @@ object KeyMaps {
     val enRow2 = listOf(
         KeySpec("a", "@", listOf("@", "á", "à", "â", "ä", "æ")),
         KeySpec("s", "#", listOf("#", "ß", "$")),
-        KeySpec("d", "$", listOf("$")),
+        KeySpec("d", "$", listOf("$", "€", "₽")),
         KeySpec("f", "_", listOf("_")),
         KeySpec("g", "&", listOf("&")),
         KeySpec("h", "-", listOf("-", "—")),
-        KeySpec("j", "+", listOf("+")),
-        KeySpec("k", "(", listOf("(")),
-        KeySpec("l", ")", listOf(")"))
+        KeySpec("j", "+", listOf("+", "=")),
+        KeySpec("k", "(", listOf("(", "[")),
+        KeySpec("l", ")", listOf(")", "]"))
     )
 
     val enRow3 = listOf(
@@ -96,24 +96,34 @@ object KeyMaps {
     val sym2Row2 = listOf("£","€","$","¢","^","°","=","{","}","\\")
     val sym2Row3 = listOf("%","©","®","™","✓","[","]")
 
-    private val ruCommon = listOf(
+    val kaomoji = listOf(
+        "( ͡° ͜ʖ ͡°)", "¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "┬─┬ノ( º _ ºノ)",
+        "(づ｡◕‿‿◕｡)づ", "(っ˘ω˘ς )", "(ಥ﹏ಥ)", "(⊙_⊙;)",
+        "(¬_¬)", "(☞ﾟヮﾟ)☞", "ʕ•ᴥ•ʔ", "(=^･ω･^=)",
+        "(ง •̀_•́)ง", "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧", "(｡•́︿•̀｡)", "(•_•)",
+        "(>_<)", "(^_^)", "(T_T)", "(O_O)",
+        "UwU", "OwO", ">:3", "<3"
+    )
+
+    val ruCommon = listOf(
         "привет","пока","спасибо","пожалуйста","хорошо","нормально","отлично","конечно","понятно","ладно",
         "сейчас","потом","сегодня","завтра","вчера","всегда","никогда","иногда","быстро","скоро",
         "можно","нужно","надо","хочу","могу","буду","знаю","думаю","понимаю","вижу","слышу",
         "делаю","сделаю","сделал","сделай","посмотри","скажи","напиши","отправь","скинь","подожди",
-        "привет!","как","дела","что","где","когда","почему","зачем","кто","куда","откуда",
+        "как","дела","что","где","когда","почему","зачем","кто","куда","откуда","сколько",
         "просто","очень","прямо","вообще","кстати","короче","типа","вроде","точно","реально",
         "телефон","клавиатура","приложение","сообщение","интернет","экран","кнопка","настройки","тема","файл",
         "работает","работа","школа","дома","домой","улица","время","день","ночь","утро","вечер",
         "друг","друзья","мама","папа","брат","сестра","кот","котик","собака","игра","музыка",
         "видео","фото","канал","бот","код","скрипт","проект","обновление","версия","сборка",
-        "потому","чтобы","если","когда","тогда","поэтому","однако","только","даже","почти",
+        "потому","чтобы","если","тогда","поэтому","однако","только","даже","почти","тоже",
         "больше","меньше","лучше","хуже","новый","новая","новое","старый","большой","маленький",
         "красивый","крутой","круто","супер","класс","жесть","ого","ага","угу","нет","да",
-        "извини","сорян","прости","ничего","бывает","удачи","молодец","красавчик","бро","чел"
+        "извини","сорян","прости","ничего","бывает","удачи","молодец","красавчик","бро","чел",
+        "удобно","быстрее","перевод","переводчик","готово","проверь","попробуй","давай","пошли","заходи"
     )
 
-    private val enCommon = listOf(
+    val enCommon = listOf(
         "hello","hey","thanks","thank","please","sorry","okay","sure","great","awesome","nice","cool",
         "good","bad","best","better","new","old","big","small","fast","slow","ready","done",
         "today","tomorrow","yesterday","now","later","soon","always","never","maybe","really",
@@ -147,6 +157,15 @@ object KeyMaps {
                 if (matches.size >= 3) return matches.toList()
             }
         }
+        // 1-edit typo fallback for words >= 3 chars
+        if (matches.size < 3 && lower.length >= 3) {
+            for (w in base) {
+                if (kotlin.math.abs(w.length - lower.length) <= 1 && isOneEditAway(lower, w)) {
+                    matches.add(matchCase(clean, w))
+                    if (matches.size >= 3) break
+                }
+            }
+        }
         return matches.toList()
     }
 
@@ -156,8 +175,27 @@ object KeyMaps {
         if (!clean.all { it.isLetter() || it == '-' || it == '\'' }) return
         val key = "user_dict_$lang"
         val existing = prefs.getString(key, "").orEmpty().split('|').filter { it.isNotBlank() }
-        val updated = (listOf(clean) + existing.filterNot { it.equals(clean, true) }).take(250)
+        val updated = (listOf(clean) + existing.filterNot { it.equals(clean, true) }).take(300)
         prefs.edit().putString(key, updated.joinToString("|")).apply()
+    }
+
+    private fun isOneEditAway(a: String, b: String): Boolean {
+        if (a == b) return false
+        if (a.length == b.length) {
+            var diff = 0
+            for (i in a.indices) if (a[i] != b[i] && ++diff > 1) return false
+            return diff == 1
+        }
+        val (shorter, longer) = if (a.length < b.length) a to b else b to a
+        var i = 0
+        var j = 0
+        var skipped = false
+        while (i < shorter.length && j < longer.length) {
+            if (shorter[i] == longer[j]) { i++; j++ }
+            else if (skipped) return false
+            else { skipped = true; j++ }
+        }
+        return true
     }
 
     private fun matchCase(typed: String, suggestion: String): String {
